@@ -28,13 +28,13 @@ def _body_to_inertial_matrix(roll: float, pitch: float, yaw: float) -> np.ndarra
     pointing UP (so positive pitch raises the nose toward +z, matching
     the Plotly 3D scene orientation used by the visualization layer):
 
-        R = Rz(yaw) @ Ry(-pitch) @ Rx(roll)
+        R = Rz(yaw) @ Ry(-pitch) @ Rx(-roll)
 
     Identity at (roll, pitch, yaw) = (0, 0, 0). Pure pitch +π/4 maps
     body x = (1, 0, 0) to inertial (cos π/4, 0, sin π/4). Pure roll
     leaves the body x-axis invariant in inertial coordinates.
     """
-    cr, sr = np.cos(roll), np.sin(roll)
+    cr, sr = np.cos(roll), -np.sin(roll)
     cp, sp = np.cos(pitch), np.sin(pitch)
     cy, sy = np.cos(yaw), np.sin(yaw)
     return np.array(
@@ -47,12 +47,12 @@ def _body_to_inertial_matrix(roll: float, pitch: float, yaw: float) -> np.ndarra
 
 
 def _body_velocity(airspeed: float, alpha: float, beta: float) -> np.ndarray:
-    """Velocity vector in the body frame for given airspeed, AoA, sideslip."""
+    """Velocity in forward, right, up axes. Positive AoA points below the nose."""
     return airspeed * np.array(
         [
             np.cos(alpha) * np.cos(beta),
             np.sin(beta),
-            np.sin(alpha) * np.cos(beta),
+            -np.sin(alpha) * np.cos(beta),
         ]
     )
 
