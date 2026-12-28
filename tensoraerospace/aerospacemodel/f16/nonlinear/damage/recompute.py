@@ -109,8 +109,10 @@ def recompute_inertia(
         Izz_l *= scale
         Ixy_l *= scale
         rx = s.cg_local[0] - cg[0]
-        ry = s.cg_local[1] - cg[1]
-        rz = s.cg_local[2] - cg[2]
+        # Rotate the offset to the axes of inertia_local and the ODE
+        # before accumulating any diagonal or product of inertia.
+        ry = -(s.cg_local[2] - cg[2])
+        rz = s.cg_local[1] - cg[1]
         # Parallel-axis: I_about_cg = I_local + m * (r⊥)²
         Jx += Ixx_l + m_eff * (ry**2 + rz**2)
         Jy += Iyy_l + m_eff * (rx**2 + rz**2)
@@ -124,31 +126,46 @@ def recompute_inertia(
     return {"Jx": float(Jx), "Jy": float(Jy), "Jz": float(Jz), "Jxy": float(Jxy)}
 
 
-def apply_to_params(params, geo: BaseGeometry, state: DamageState) -> None:
-    """Mutate an F16AngularParameters/F16LongParameters in place.
+def apply_to_params(
+    params, geo: BaseGeometry, state: DamageState, *, baseline=None
+) -> None:
+    """Apply geometry changes relative to the undamaged aircraft.
 
-    Updates m, S, bA, Jx, Jy, Jz, Jxy, rcgx, l (where applicable).
-
-    Note: Jxy (not Jxz) is the active off-diagonal in this F-16 model's
-    body-frame convention; see params.py and dynamics.py.
-
-    hasattr probes for ``Jxy`` and ``l`` are intentional interface
-    polymorphism: F16AngularParameters has both fields; F16LongParameters
-    has only the longitudinal subset. This is NOT defensive getattr — it
-    allows the same function to serve both dataclass types without an
-    isinstance branch.
+    With a captured baseline, keep the nominal dimensions and inertias of
+    the caller. The strip geometry uses section centres to approximate span
+    and cannot reproduce the exact nominal dimensions on its own.
     """
     mg = recompute_mass_geometry(geo, state)
     inertia = recompute_inertia(geo, state, cg=mg["cg"])
-    params.m = mg["m"]
-    params.S = mg["S"]
-    params.bA = mg["bA"]
-    if hasattr(params, "l"):
-        params.l = mg["b"]  # noqa: E741 - legacy MATLAB parameter name
-    params.Jx = inertia["Jx"]
-    params.Jy = inertia["Jy"]
-    params.Jz = inertia["Jz"]
-    if hasattr(params, "Jxy"):
-        params.Jxy = inertia["Jxy"]
-    # rcgx convention from params.__post_init__
-    params.rcgx = -0.05 * params.bA
+    healthy = DamageState.healthy(geo)
+    nominal = recompute_mass_geometry(geo, healthy)
+    dx, dy, dz = (mg["cg"] - nominal["cg"]).tolist()
+    # The arm points from the moving CG towards the fixed reference point.
+    # Convert the geometric displacement (forward, right, down) to ODE axes.
+    params.rcgy = getattr(baseline, "rcgy", 0.0) + dz
+    params.rcgz = getattr(baseline, "rcgz", 0.0) - dy
+
+    if baseline is None:
+        params.m = mg["m"]
+        params.S = mg["S"]
+        params.bA = mg["bA"]
+        if hasattr(params, "l"):
+            params.l = mg["b"]  # noqa: E741
+        params.rcgx = -0.05 * params.bA - dx
+    else:
+        params.m = baseline.m + (mg["m"] - nominal["m"])
+        for attr, key in (("S", "S"), ("bA", "bA"), ("l", "b")):
+            if hasattr(params, attr) and nominal[key] > 0:
+                setattr(
+                    params, attr, getattr(baseline, attr) * (mg[key] / nominal[key])
+                )
+        # Moving the CG forward shortens the signed arm to a fixed force.
+        params.rcgx = baseline.rcgx - dx
+        original = recompute_inertia(geo, healthy, cg=nominal["cg"])
+        for key in inertia:
+            if hasattr(baseline, key):
+                inertia[key] = getattr(baseline, key) + (inertia[key] - original[key])
+
+    for key, value in inertia.items():
+        if hasattr(params, key):
+            setattr(params, key, value)

@@ -26,6 +26,9 @@ class AeroSection:
       y — right (positive towards the right wingtip)
       z — down
 
+    Local inertia components use the F-16 solver axes (forward, up, right).
+    Section positions use the geometric axes above.
+
     `span_position` is the y-coordinate of the section's aero centre
     (signed: negative=left, positive=right).
     """

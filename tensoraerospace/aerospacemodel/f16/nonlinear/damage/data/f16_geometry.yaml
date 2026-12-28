@@ -1,12 +1,13 @@
 # F-16 baseline geometry, calibrated so totals match F16AngularParameters
-# (m=9295.44 kg, S=27.87 m², bA=3.45 m, Jx/Jy/Jz/Jxz from params.py).
+# (m=9295.44 kg, S=27.87 m², bA=3.45 m, Jx/Jy/Jz/Jxy from params.py).
 #
 # Sources: NASA TM-1538 (F-16 aerodynamic data), Stevens & Lewis "Aircraft
 # Control and Simulation" Ch. 3. Where the spec defines bA=3.45 (actually MAC),
 # we use that for chord on wing sections.
 #
 # Coordinate frame (body): x forward, y right, z down. CG of the aircraft is
-# the origin (rcgx will recompute on damage).
+# measured relative to the healthy section centroid.
+# inertia_local is in solver axes (forward, up, right), in kg m^2.
 #
 # Calibration:
 #   Wing total area: 5.85+4.45+3.65 (x2 sides) = 27.90 m² (within 1% of 27.87)
@@ -208,7 +209,9 @@ sections:
     sweep: 0.0
     mass: 7824.44
     cg_local: [0.0, 0.0, 0.0]
-    inertia_local: [2716.0, 76101.0, 59465.0, 1300.0]
+    # Residual nominal inertia after subtracting the other sections and
+    # all parallel-axis contributions in solver coordinates.
+    inertia_local: [2714.41289355, 68061.94414517, 67295.93703873, 2303.23578708]
     cl_alpha_contribution: 0.0
     cd0_contribution: 0.0050
     aero_x_arm: 0.0

@@ -9,24 +9,15 @@ import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from .._parameters import FlightParameters, _isa_dynamic_pressure
+
 if TYPE_CHECKING:
     from ..damage.geometry import BaseGeometry
     from ..damage.state import DamageState
 
-_L = 0.0065
-_R = 287.0531
-_T0 = 288.15
-_RHO0 = 1.225
-
-
-def _isa_dynamic_pressure(altitude_m: float, velocity_mps: float, g: float) -> float:
-    T = _T0 - _L * altitude_m
-    rho = _RHO0 * (T / _T0) ** (g / (_L * _R) - 1.0)
-    return float(0.5 * rho * velocity_mps**2)
-
 
 @dataclass
-class F16AngularParameters:
+class F16AngularParameters(FlightParameters):
     m: float = 9295.44
     l: float = 9.144  # noqa: E741 - legacy MATLAB notation used by callers
     S: float = 27.87
@@ -38,6 +29,8 @@ class F16AngularParameters:
     Jyz: float = 0.0
     Jxz: float = 0.0
     rcgx: float = field(init=False)
+    rcgy: float = field(init=False, default=0.0)
+    rcgz: float = field(init=False, default=0.0)
     hEx: float = 0.0
 
     # Split-stab differential command (rad). Set by AngularF16.run_step

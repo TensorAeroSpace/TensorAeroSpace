@@ -89,15 +89,17 @@ def _max_half_span(geo: BaseGeometry) -> float:
 def delta_mx(alpha: float, beta: float, geo: BaseGeometry, state: DamageState) -> float:
     """Roll-moment coefficient delta from asymmetric lift loss.
 
-    ΔMx (dimensionless) = -Σ cl_α_s · α · f_s · (area_s/S_base) · (y_arm_s/b_base)
+    ΔMx (dimensionless) = Σ cl_α_s · α · f_s · (area_s/S_base) · (y_arm_s/b_base)
     where b_base = 2 · max half-span (for normalisation: cmx = Mx/(q·S·l)).
     """
     S_base = _base_wing_area(geo)
     if S_base <= 0.0:
         return 0.0
     b_base = 2.0 * _max_half_span(geo)
+    # z points down, so a loss of lift gives a positive force increment
+    # along z. Its roll moment is y * delta_Fz.
     return float(
-        -sum(
+        sum(
             s.cl_alpha_contribution
             * alpha
             * state.section_loss.get(s.name, 0.0)

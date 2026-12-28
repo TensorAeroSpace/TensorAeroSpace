@@ -288,8 +288,18 @@ class NonlinearLongitudinalF16(gym.Env):
 
         reward: np.ndarray | float = 1.0
         if self.use_reward:
+            reward_state = next_state
+            if self.reward_func is self.default_reward:
+                # The public callback receives observations in the requested
+                # order. Only the built-in reward expects [tracked, wz].
+                tracked = self.tracking_states[0] if self.tracking_states else "alpha"
+                indices = [
+                    MODEL_STATE_ORDER.index(tracked),
+                    MODEL_STATE_ORDER.index("wz"),
+                ]
+                reward_state = self.model.current_state[indices]
             reward = self.reward_func(
-                next_state, self.reference_signal, self.current_step
+                reward_state, self.reference_signal, self.current_step
             )
 
         self.done = self.current_step >= self.number_time_steps - 1

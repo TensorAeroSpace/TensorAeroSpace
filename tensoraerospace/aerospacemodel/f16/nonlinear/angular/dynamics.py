@@ -19,8 +19,9 @@ from __future__ import annotations
 import numpy as np
 
 from .._actuators import actuator_derivatives
+from .._parameters import _isa_dynamic_pressure
 from .aero import get_cx, get_cy, get_cz, get_mx, get_my, get_mz
-from .params import F16AngularParameters, _isa_dynamic_pressure
+from .params import F16AngularParameters
 
 # State indices
 I_ALPHA, I_BETA, I_WX, I_WY, I_WZ = 0, 1, 2, 3, 4
@@ -107,8 +108,10 @@ def f16_ode_6dof(
         cx = cx + _ac.delta_cx(alpha, beta, damage_geo, damage_state)
         cz = cz + _ac.delta_cz(alpha, beta, damage_geo, damage_state)
         mx_ = mx_ + _ac.delta_mx(alpha, beta, damage_geo, damage_state)
-        my_ = my_ + _ac.delta_my(alpha, beta, damage_geo, damage_state)
-        mz_ = mz_ + _ac.delta_mz(alpha, beta, damage_geo, damage_state)
+        # Geometry moments (forward, right, down) -> model (forward, up,
+        # right). Yaw uses span and pitch uses chord in both conventions.
+        my_ -= _ac.delta_mz(alpha, beta, damage_geo, damage_state)
+        mz_ += _ac.delta_my(alpha, beta, damage_geo, damage_state)
 
     # ----------------------------------------------------------------
     # Aerodynamic forces (body frame)
@@ -148,9 +151,9 @@ def f16_ode_6dof(
     Rx = X + thrust
     Ry = Y
     Rz = Z
-    MRx = Mx
-    MRy = My - p.rcgx * Rz
-    MRz = Mz + p.rcgx * Ry
+    MRx = Mx + p.rcgy * Rz - p.rcgz * Ry
+    MRy = My + p.rcgz * Rx - p.rcgx * Rz
+    MRz = Mz + p.rcgx * Ry - p.rcgy * Rx
 
     # ----------------------------------------------------------------
     # Angular-momentum equations (Dx.wx, Dx.wy, Dx.wz)
