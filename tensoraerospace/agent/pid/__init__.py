@@ -135,6 +135,7 @@ class PID(BaseRLModel):
         self.output_limits = output_limits
         self.rate_limit = rate_limit
         self.prev_output = 0.0
+        self._limited = False
 
     def select_action(
         self,
@@ -193,6 +194,7 @@ class PID(BaseRLModel):
         )
         output = output_unsat
 
+        self._limited = False
         limits = self.output_limits
         if (
             limits is None
@@ -214,6 +216,7 @@ class PID(BaseRLModel):
                 limits = None
         if limits is not None:
             output = float(np.clip(output_unsat, *limits))
+            self._limited = output != output_unsat
             integral_increment = float(self.ki) * (
                 integral_candidate - float(self.integral)
             )
@@ -244,6 +247,7 @@ class PID(BaseRLModel):
                 integral_candidate - float(self.integral)
             ) > 0:
                 integral_candidate = float(self.integral)
+            self._limited |= limited != output
             output = limited
         self.prev_output = float(output)
 
@@ -262,6 +266,7 @@ class PID(BaseRLModel):
         self.prev_error = 0.0
         self.prev_measurement = 0.0
         self.prev_output = 0.0
+        self._limited = False
 
     @staticmethod
     def _align_reference_to_observation_units(
@@ -801,19 +806,17 @@ class PID(BaseRLModel):
         )
         n_steps = min(n_steps, getattr(unwrapped, "number_time_steps", n_steps) - 2)
 
-        # Action limits (if available)
-        low = high = None
-        if hasattr(self.env, "action_space"):
-            try:
-                action_space = getattr(self.env, "action_space")
-                low = float(np.asarray(action_space.low).reshape(-1)[0])
-                high = float(np.asarray(action_space.high).reshape(-1)[0])
-            except Exception:
-                low = high = None
-
-        # Initialize PID state
-        integral = 0.0
-        prev_measurement = 0.0
+        # Trials must use the same saturation, slew and anti-windup logic as
+        # deployment, without mutating the caller's controller state.
+        candidate = PID(
+            self.env,
+            kp=kp,
+            ki=ki,
+            kd=kd,
+            dt=self.dt,
+            output_limits=self.output_limits,
+            rate_limit=self.rate_limit,
+        )
 
         # Storage for response
         response: list[float] = []
@@ -825,7 +828,6 @@ class PID(BaseRLModel):
             current_value = float(obs[track_state_idx, 0])
         else:
             current_value = float(obs[track_state_idx])
-        prev_measurement = float(current_value)
 
         control_history: list[float] = []
         sat_count = 0
@@ -839,33 +841,8 @@ class PID(BaseRLModel):
             else:
                 ref_val = float(reference_signal[min(step, len(reference_signal) - 1)])
 
-            # PID computation (Simulink-style):
-            # - derivative on measurement (avoids setpoint derivative kick)
-            # - anti-windup via conditional integration when saturated
-            error = ref_val - current_value
-            if dt > 0:
-                derivative = -(current_value - prev_measurement) / dt
-                integral_candidate = integral + error * dt
-            else:
-                derivative = 0.0
-                integral_candidate = integral
-
-            control_unsat = kp * error + ki * integral_candidate + kd * derivative
-            control = float(control_unsat)
-
-            if low is not None and high is not None:
-                control = float(np.clip(control, low, high))
-                if control != float(control_unsat):
-                    sat_count += 1
-                    # anti-windup: do not integrate if saturated
-                    integral_candidate = integral
-                    control_unsat = (
-                        kp * error + ki * integral_candidate + kd * derivative
-                    )
-                    control = float(np.clip(control_unsat, low, high))
-
-            integral = float(integral_candidate)
-            prev_measurement = float(current_value)
+            control = candidate.select_action(ref_val, current_value)
+            sat_count += int(candidate._limited)
             control_history.append(float(control))
 
             # Step environment
@@ -899,11 +876,7 @@ class PID(BaseRLModel):
                 dcontrol_rms = float(np.sqrt(np.mean(dctrl**2)))
             else:
                 dcontrol_rms = 0.0
-            sat_frac = (
-                float(sat_count) / float(max(1, ctrl.size))
-                if (low is not None and high is not None)
-                else 0.0
-            )
+            sat_frac = sat_count / ctrl.size
         else:
             control_rms = 0.0
             control_max = 0.0
