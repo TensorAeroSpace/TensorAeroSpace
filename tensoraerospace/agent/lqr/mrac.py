@@ -111,12 +111,13 @@ class LQRMRACAgent:
 
     def reset(self, state=None):
         """Reset adaptation and optionally initialize the reference state."""
-        self.theta.fill(0.0)
-        self.reference_state = (
+        initial = (
             np.zeros(self.n_state)
             if state is None
             else self._vector(state, "state").copy()
         )
+        self.theta.fill(0.0)
+        self.reference_state = initial
         self._last_error.fill(0.0)
         self._last_adaptive.fill(0.0)
 
