@@ -19,6 +19,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 from .function import (
+    _falling_step,
     damping_degree,
     find_step_function,
     get_lower_upper_bound,
@@ -105,39 +106,39 @@ class ControlBenchmark:
                   - "ise" (float): integral squared error,
                   - "itae" (float): integral time absolute error,
                   - "oscillation_count" (int): oscillation count,
-                  - "steady_state_value" (float): steady state value,
+                  - "steady_state_value" (float): mean of the last 10% of the response,
                   - "performance_index" (float): comprehensive quality index.
         """
-        control_signal, system_signal = find_step_function(
+        if not np.isfinite(dt) or dt <= 0 or not np.isfinite(signal_val):
+            raise ValueError("Expected positive finite dt and finite signal_val")
+        step_reference, step_response = find_step_function(
             control_signal, system_signal, signal_val=signal_val
         )
+        if (
+            step_reference.size == 0
+            or not np.isfinite(step_reference).all()
+            or not np.isfinite(step_response).all()
+        ):
+            raise ValueError("Expected nonempty finite step signals")
+        falling = _falling_step(control_signal, signal_val)
+        control_signal, system_signal = step_reference, step_response
 
         # Main metrics
         overshooting = overshoot(control_signal, system_signal)
         cnt_time = settling_time(control_signal, system_signal)
-        damp = damping_degree(system_signal)
-
-        # Fix static error calculation - use entire signal after transient process
-        if cnt_time is not None and cnt_time < len(control_signal):
-            static_err = static_error(
-                control_signal[cnt_time:], system_signal[cnt_time:]
-            )
-        else:
-            # If settling time not found or equals array length, use last 10% of signal
-            start_idx = max(0, int(0.9 * len(control_signal)))
-            static_err = static_error(
-                control_signal[start_idx:], system_signal[start_idx:]
-            )
+        directed_response = -system_signal if falling else system_signal
+        damp = damping_degree(directed_response)
+        static_err = static_error(control_signal, system_signal)
 
         # Additional metrics
         rise_t = rise_time(control_signal, system_signal)
-        peak_t = peak_time(system_signal)
+        peak_t = peak_time(directed_response)
         max_dev = maximum_deviation(control_signal, system_signal)
         iae = integral_absolute_error(control_signal, system_signal, dt)
         ise = integral_squared_error(control_signal, system_signal, dt)
         itae = integral_time_absolute_error(control_signal, system_signal, dt)
         osc_count = oscillation_count(system_signal)
-        steady_val = steady_state_value(control_signal)
+        steady_val = steady_state_value(system_signal)
         perf_idx = performance_index(control_signal, system_signal, dt)
 
         return {
@@ -445,21 +446,25 @@ class ControlBenchmark:
                 col=1,
             )
 
-        # Максимальное значение (перерегулирование)
-        max_idx = np.argmax(system_signal_step)
-        max_val = system_signal_step[max_idx]
-        max_time = ntime[max_idx]
+        # Mark the largest excursion in the direction of the step.
+        falling = _falling_step(control_signal, signal_val)
+        extremum = "Минимум" if falling else "Максимум"
+        peak_idx = (
+            np.argmin(system_signal_step) if falling else np.argmax(system_signal_step)
+        )
+        peak_val = system_signal_step[peak_idx]
+        peak_at = ntime[peak_idx]
 
         fig.add_trace(
             go.Scatter(
-                x=[max_time],
-                y=[max_val],
+                x=[peak_at],
+                y=[peak_val],
                 mode="markers",
-                name=f"Максимум: {max_val:.3f}",
+                name=f"{extremum}: {peak_val:.3f}",
                 marker=dict(color=COLORS[3], size=10, symbol="circle"),
                 hovertemplate=(
-                    f"Максимум<br>Время: {max_time:.3f}с"
-                    f"<br>Значение: {max_val:.3f}"
+                    f"{extremum}<br>Время: {peak_at:.3f}с"
+                    f"<br>Значение: {peak_val:.3f}"
                     f"<br>Перерегулирование: {metrics['overshoot']:.1f}%"
                     "<extra></extra>"
                 ),

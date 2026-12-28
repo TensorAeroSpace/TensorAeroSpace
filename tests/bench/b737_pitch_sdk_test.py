@@ -112,6 +112,7 @@ def test_sensor_surface_feedback_uses_the_clipped_plant_input(plant):
     state, *_ = env.step(action)
     applied = env.unwrapped.model.u_history[-1].ravel()
     packet = FlightMeasurement.from_model(env.model, surface_indices=(0,))
+    assert packet.surface_position[0] == pytest.approx(applied[0])
     assert packet.surface_position[0] == pytest.approx(env.action_space.high[0])
     assert packet.surface_position[0] != action[0]
     # iADP must receive this actual surface minus its trim, not the request.

@@ -35,7 +35,7 @@ bench.plot(control_signal, system_signal, 1.0, dt, tps, figsize=(15, 5))
 
 !!! note "Units and Input Data"
     - `control_signal`, `system_signal` — arrays of equal length
-    - `1.0` — desired steady-state value (example)
+    - `1.0` — threshold used to detect the step in this example
     - `dt` — sampling step; `tps` — time axis
 
 !!! info "Backward Compatibility"
@@ -43,6 +43,11 @@ bench.plot(control_signal, system_signal, 1.0, dt, tps, figsize=(15, 5))
 
 
 ## Tracking windows and commanded steps
+
+`benchmarking_one_step` estimates `steady_state_value` from the last 10% of the
+measured response after the step. It computes `static_error` as the mean command
+minus the mean response over that same interval. For a falling step, the
+first minimum determines `peak_time`, and successive minima determine damping.
 
 `ControlBenchmark.tracking_metrics(reference, output, dt, start=..., end=...)`
 accepts a scalar/channel-wise reference or a full schedule and an `(N, channels)`
