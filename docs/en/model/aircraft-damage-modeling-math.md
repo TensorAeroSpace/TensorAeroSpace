@@ -113,12 +113,17 @@ with $\bar{c} = 0$ when $S = 0$ (full wing loss).
 
 ## Inertia tensor via Huygens-Steiner
 
-For each section we apply the parallel-axis theorem, anchoring the local
-inertia to the **current** aircraft CG $\mathbf{r}_{cg}$. Let
-$\mathbf{r}'_s = \mathbf{r}_s - \mathbf{r}_{cg} = (r_x, r_y, r_z)_s$ be
-the section CG offset relative to the aircraft CG. Local moments scale
-by $(1 - f_s)$ under the uniform-density assumption (a 30 % mass loss
-removes 30 % of the section's local $I^{loc}$):
+Geometry coordinates point forward, right and down. For a section
+offset $\mathbf r_s-\mathbf r_{cg}=(a,b,c)$, use the solver components
+$(r_{x,s},r_{y,s},r_{z,s})=(a,-c,b)$ below. Both `inertia_local` and
+`inertia_delta` already use the solver axes (forward, up, right).
+Uniform mass loss scales the local tensor by $(1-f_s)$.
+
+`DamageManager` restores the nominal aircraft parameters on reset. It
+scales nominal area, span and chord by the damaged-to-healthy geometry
+ratios and adds mass and inertia changes relative to the healthy geometry.
+A geometric CG shift of $(d_x,d_y,d_z)$ changes the solver's moment arm
+by $(-d_x,d_z,-d_y)$.
 
 $$
 J_{xx} \;=\; \sum_{s} \Bigl[ I^{loc}_{xx,s}(1-f_s) \;+\; m^{eff}_s\,(r_{y,s}^2 + r_{z,s}^2)\Bigr] \;+\; \Delta J^{struct}_x,
@@ -189,8 +194,13 @@ matching the F-16 vertical tail's contribution to side stability.
 a lever-arm-weighted term $y_s/b_{base}$:
 
 $$
-\boxed{\;\Delta M_x(\alpha) \;=\; -\sum_{s \in \mathcal{W}} C_{l\alpha,s}\,\alpha\,f_s\,\frac{A_s}{S_{base}}\,\frac{y_s}{b_{base}}\;}
+\boxed{\;\Delta M_x(\alpha) \;=\; \sum_{s \in \mathcal{W}} C_{l\alpha,s}\,\alpha\,f_s\,\frac{A_s}{S_{base}}\,\frac{y_s}{b_{base}}\;}
 $$
+
+Lost lift increases the downward force in geometric coordinates, so the
+roll increment has the sign of the arm $y_s$ for positive angle of attack.
+The angular solver adds $(\Delta M_x,-\Delta M_z,\Delta M_y)$ to its
+roll, yaw and pitch coefficients, respectively.
 
 Symmetric loss: $y_s$ for the left and right sections has opposite
 signs and the terms cancel, giving $\Delta M_x = 0$. Asymmetric loss
