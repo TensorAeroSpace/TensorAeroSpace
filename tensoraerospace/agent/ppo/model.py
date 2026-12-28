@@ -14,6 +14,7 @@ import os
 import queue
 import threading
 import warnings
+from functools import partial
 from pathlib import Path
 from typing import (
     Any,
@@ -27,6 +28,7 @@ from typing import (
     cast,
 )
 
+import gymnasium as gym
 import numpy as np
 import torch
 import torch.nn as nn
@@ -41,6 +43,27 @@ from ..base import (
     serialize_env,
 )
 from ..metrics import create_metric_writer, schema
+
+
+def _vector_env_params(env: gym.vector.SyncVectorEnv) -> dict[str, Any]:
+    """Describe registered environments without pickling arbitrary factories."""
+    children = []
+    for child in env.envs:
+        spec = child.spec
+        if spec is None or spec.additional_wrappers:
+            return {}
+        children.append(
+            {
+                **spec.kwargs,
+                "id": spec.id,
+                "max_episode_steps": spec.max_episode_steps,
+            }
+        )
+    try:
+        json.dumps(children)
+    except (TypeError, ValueError):
+        return {}
+    return {"vector_children": children}
 
 
 def _state_dict_cpu(module: torch.nn.Module) -> Dict[str, torch.Tensor]:
@@ -649,17 +672,21 @@ class PPO(BaseRLModel):
         )
         # Seed before creating either network so initial weights are reproducible.
         torch.manual_seed(seed)
+        # Gymnasium vector spaces include the batch axis. Networks and
+        # running statistics always describe a single transition.
+        obs_space = getattr(env, "single_observation_space", env.observation_space)
+        act_space = getattr(env, "single_action_space", env.action_space)
         self.actor = Actor(
-            env.observation_space.shape[0],
-            env.action_space.shape[0],
+            obs_space.shape[0],
+            act_space.shape[0],
             hidden_dim=actor_hidden_dim,
             log_std_min=actor_log_std_min,
             log_std_max=actor_log_std_max,
             reward_prediction=self.auxiliary_coef > 0,
         ).to(self.device)
-        self.critic = Critic(
-            env.observation_space.shape[0], hidden_dim=critic_hidden_dim
-        ).to(self.device)
+        self.critic = Critic(obs_space.shape[0], hidden_dim=critic_hidden_dim).to(
+            self.device
+        )
         self.actor_lr = actor_lr
         self.critic_lr = critic_lr
         self.seed = seed
@@ -714,7 +741,7 @@ class PPO(BaseRLModel):
 
         # Observation and reward normalization
         if self.normalize_obs:
-            self.obs_rms = RunningMeanStd(shape=env.observation_space.shape)
+            self.obs_rms = RunningMeanStd(shape=obs_space.shape)
         if self.normalize_reward:
             self.ret_rms = RunningMeanStd(shape=())
 
@@ -791,12 +818,9 @@ class PPO(BaseRLModel):
         state_t = torch.as_tensor(
             np.array([state]), dtype=torch.float32, device=self.device
         )
-        low = torch.as_tensor(
-            self.env.action_space.low, device=self.device, dtype=torch.float32
-        )
-        high = torch.as_tensor(
-            self.env.action_space.high, device=self.device, dtype=torch.float32
-        )
+        space = getattr(self.env, "single_action_space", self.env.action_space)
+        low = torch.as_tensor(space.low, device=self.device, dtype=torch.float32)
+        high = torch.as_tensor(space.high, device=self.device, dtype=torch.float32)
         with torch.no_grad():
             action_t, dist = self.actor(state_t)
             mean_action_t = dist.mean
@@ -830,12 +854,9 @@ class PPO(BaseRLModel):
                 (state_t - mean_t) / torch.sqrt(var_t + 1e-8), -10.0, 10.0
             )
 
-        low = torch.as_tensor(
-            self.env.action_space.low, device=self.device, dtype=torch.float32
-        )
-        high = torch.as_tensor(
-            self.env.action_space.high, device=self.device, dtype=torch.float32
-        )
+        space = getattr(self.env, "single_action_space", self.env.action_space)
+        low = torch.as_tensor(space.low, device=self.device, dtype=torch.float32)
+        high = torch.as_tensor(space.high, device=self.device, dtype=torch.float32)
         with torch.no_grad():
             action_t, dist = self.actor(state_t)
             mean_action_t = dist.mean
@@ -877,6 +898,37 @@ class PPO(BaseRLModel):
         var = self._to_tensor(self.obs_rms.var)
         return torch.clamp((obs - mean) / torch.sqrt(var + 1e-8), -10.0, 10.0)
 
+    def _rollout_value(self, state: torch.Tensor) -> torch.Tensor:
+        """Return V in the same units as environment rewards throughout GAE."""
+        value: torch.Tensor = self.critic(state)
+        if self.normalize_reward:
+            value = value * math.sqrt(self.ret_rms.var + 1e-8) + float(
+                self.ret_rms.mean
+            )
+        return value
+
+    @torch.no_grad()
+    def _critic_targets(
+        self, returns: torch.Tensor, old_values: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Put predictions, clipping anchors and targets in the same new scale."""
+        if not self.normalize_reward:
+            return returns, old_values
+
+        old_mean = float(self.ret_rms.mean)
+        old_std = math.sqrt(self.ret_rms.var + 1e-8)
+        self.ret_rms.update(returns.detach().cpu().numpy().reshape(-1))
+        mean = float(self.ret_rms.mean)
+        std = math.sqrt(self.ret_rms.var + 1e-8)
+
+        # Preserve the unnormalized prediction when running statistics change.
+        # Only the final affine layer needs to change (PopArt).
+        head = self.critic.v
+        head.weight.mul_(old_std / std)
+        head.bias.mul_(old_std / std).add_((old_mean - mean) / std)
+        targets = torch.clamp((returns - mean) / std, -10.0, 10.0)
+        return targets, (old_values - mean) / std
+
     def _timeout_bootstrap(
         self,
         next_obs: Any,
@@ -908,10 +960,18 @@ class PPO(BaseRLModel):
         elif bool(getattr(self.env, "auto_reset", False)):
             return bonus
         if torch.any(timeout):
-            final_t = self._to_tensor(next_obs).reshape(timeout.numel(), -1)
-            final_t = self._normalize_tensor_obs(final_t[timeout])
+            if vector and isinstance(next_obs, np.ndarray) and next_obs.dtype == object:
+                # Gymnasium uses None for environments without a final state.
+                selected = np.stack(next_obs[timeout.cpu().numpy()])
+                final_t = self._to_tensor(selected).reshape(len(selected), -1)
+            else:
+                final_t = self._to_tensor(next_obs).reshape(timeout.numel(), -1)[
+                    timeout
+                ]
             with torch.no_grad():
-                bonus[timeout] = self.gamma * self.critic(final_t)
+                bonus[timeout] = self.gamma * self._rollout_value(
+                    self._normalize_tensor_obs(final_t)
+                )
         return bonus
 
     def _train_vector(self, initial_obs: Any) -> None:
@@ -919,6 +979,9 @@ class PPO(BaseRLModel):
         # Force batched initial obs
         obs = self._to_tensor(initial_obs, dtype=torch.float32)
         n_envs = int(obs.shape[0])
+        numpy_actions = hasattr(
+            self.env, "single_action_space"
+        ) and not torch.is_tensor(initial_obs)
 
         # Precompute action bounds for clamping on device
         try:
@@ -978,13 +1041,15 @@ class PPO(BaseRLModel):
                     raw_states.append(obs.clone())
                 state_t = self._normalize_tensor_obs(obs).clone()
                 with torch.no_grad():
-                    value = self.critic(state_t)
+                    value = self._rollout_value(state_t)
                     action, dist = self.actor(state_t)
                     env_action = torch.clamp(action, low, high)
                     # Compute log_prob from the UNCLAMPED sampled action to avoid
                     # biased gradients when actions saturate at the bounds.
                     logp = dist.log_prob(action).sum(dim=-1, keepdim=True)
-                step_return = self.env.step(env_action)
+                step_return = self.env.step(
+                    env_action.cpu().numpy() if numpy_actions else env_action
+                )
                 # Vector env: env.step() advances n_envs steps in parallel.
                 self.global_env_step += int(n_envs)
                 if len(step_return) > 4:
@@ -1042,7 +1107,7 @@ class PPO(BaseRLModel):
 
             # Bootstrap value for last state
             with torch.no_grad():
-                next_value = self.critic(self._normalize_tensor_obs(obs))
+                next_value = self._rollout_value(self._normalize_tensor_obs(obs))
             if self.normalize_obs:
                 self.obs_rms.update(torch.cat(raw_states).cpu().numpy())
 
@@ -1069,30 +1134,13 @@ class PPO(BaseRLModel):
                 adv[t] = gae
             returns = adv + values[:-1]
 
-            # Reward normalization (normalize returns) — keep consistent with the
-            # non-vector training loop.
-            if self.normalize_reward and hasattr(self, "ret_rms"):
-                returns_np = returns.detach().cpu().numpy().reshape(-1)
-                self.ret_rms.update(returns_np)
-                mean_t = torch.as_tensor(
-                    self.ret_rms.mean, dtype=torch.float32, device=self.device
-                )
-                var_t = torch.as_tensor(
-                    self.ret_rms.var, dtype=torch.float32, device=self.device
-                )
-                returns = torch.clamp(
-                    (returns - mean_t) / torch.sqrt(var_t + 1e-8),
-                    -10.0,
-                    10.0,
-                )
-
-            # Advantages (GAE) from (possibly normalized) returns
-            adv = returns - values[:-1]
+            # Keep raw GAE for the policy, normalize only the critic loss.
+            returns, old_values = self._critic_targets(returns, values[:-1])
 
             # Explained variance (diagnostic for critic quality)
             with torch.no_grad():
                 y_true = returns
-                y_pred = values[:-1]
+                y_pred = old_values
                 var_y = torch.var(y_true, unbiased=False)
                 explained_var = (
                     (1.0 - torch.var(y_true - y_pred, unbiased=False) / (var_y + 1e-8))
@@ -1108,7 +1156,7 @@ class PPO(BaseRLModel):
             returns_f = returns.reshape(T * n_envs, 1).detach()
             adv_f = adv.reshape(T * n_envs, 1).detach()
             rewards_f = rewards.reshape(T * n_envs, 1)
-            old_values_f = values[:-1].reshape(T * n_envs, 1).detach()
+            old_values_f = old_values.reshape(T * n_envs, 1).detach()
 
             # Advantage normalization
             adv_f = (adv_f - adv_f.mean()) / (adv_f.std(unbiased=False) + 1e-8)
@@ -1168,6 +1216,8 @@ class PPO(BaseRLModel):
                 if scores
                 else float(rewards_f.mean().detach().cpu().item())
             )
+            self.ep_reward.extend(scores)
+            self.avg_rewards_list.append(avg_reward)
             avg_aloss = float(np.mean(all_aloss)) if all_aloss else 0.0
             avg_closs = float(np.mean(all_closs)) if all_closs else 0.0
             avg_entropy = float(np.mean(all_entropies)) if all_entropies else 0.0
@@ -1563,8 +1613,8 @@ class PPO(BaseRLModel):
         done = False
         while not done:
             # Use deterministic actions for evaluation (no sampling)
-            action, mean_action, delta = self.act(state, deterministic=True)
-            step_return = self.env.step(mean_action[0])
+            action, _, _ = self.act(state, deterministic=True)
+            step_return = self.env.step(action[0].numpy())
             # Single-env evaluation step: advance counter by 1.
             self.global_env_step += 1
             if len(step_return) > 4:
@@ -1760,7 +1810,7 @@ class PPO(BaseRLModel):
                         # `action_raw_t` is the unclamped sampled action; this is
                         # the point at which we compute log_prob for PPO.
                         prob = dist_t.log_prob(action_raw_t).sum(dim=-1, keepdim=True)
-                        value = self.critic(state_t)
+                        value = self._rollout_value(state_t)
                     action = action_raw_t  # unclamped, stored in buffer
                     # Clip action to environment bounds to avoid invalid controls
                     env_action = action.detach().cpu().numpy()[0]
@@ -1833,7 +1883,7 @@ class PPO(BaseRLModel):
                     else next_state
                 )
                 with torch.no_grad():
-                    next_value = self.critic(
+                    next_value = self._rollout_value(
                         torch.as_tensor(
                             np.array([next_state_normalized]),
                             dtype=torch.float32,
@@ -1861,24 +1911,14 @@ class PPO(BaseRLModel):
                 values_tensor = torch.cat(values).detach()
                 probs_tensor = torch.cat(probs).detach()
 
-                # Reward normalization (normalize returns)
-                if self.normalize_reward and hasattr(self, "ret_rms"):
-                    returns_np = returns_tensor.cpu().numpy().flatten()
-                    self.ret_rms.update(returns_np)
-                    returns_tensor = torch.clamp(
-                        (returns_tensor - self.ret_rms.mean)
-                        / np.sqrt(self.ret_rms.var + 1e-8),
-                        -10.0,
-                        10.0,
-                    )
-
                 advantages = returns_tensor - values_tensor[:-1]
-                # Store old values for clipped value loss
-                old_values = values_tensor[:-1].clone()
+                returns_tensor, old_values = self._critic_targets(
+                    returns_tensor, values_tensor[:-1]
+                )
 
                 # Calculate explained variance (quality of value function)
                 with torch.no_grad():
-                    y_pred = values_tensor[:-1]
+                    y_pred = old_values
                     y_true = returns_tensor
                     var_y = torch.var(y_true, unbiased=False)
                     explained_var = (
@@ -1938,6 +1978,8 @@ class PPO(BaseRLModel):
                             break
 
                 avg_reward = np.mean(scores) if scores else 0.0
+                self.ep_reward.extend(scores)
+                self.avg_rewards_list.append(float(avg_reward))
                 avg_aloss = np.mean(all_aloss)
                 avg_closs = np.mean(all_closs)
                 avg_entropy = np.mean(all_entropies)
@@ -2054,7 +2096,8 @@ class PPO(BaseRLModel):
 
         Note:
             For TensorAeroSpace environments, full environment parameters are
-            serialized. For other environments, only the class name is stored.
+            serialized. Registered SyncVectorEnv children are stored by ID.
+            Custom vector factories require an explicit env on load.
         """
         class_name = self.env.unwrapped.__class__.__name__
         module_name = self.env.unwrapped.__class__.__module__
@@ -2062,6 +2105,8 @@ class PPO(BaseRLModel):
         env_params = {}
         if "tensoraerospace" in env_name:
             env_params = serialize_env(self.env)
+        elif type(self.env) is gym.vector.SyncVectorEnv:
+            env_params = _vector_env_params(self.env)
         class_name = self.__class__.__name__
         module_name = self.__class__.__module__
         agent_name = f"{module_name}.{class_name}"
@@ -2200,7 +2245,7 @@ class PPO(BaseRLModel):
         return model_dir
 
     @classmethod
-    def __load(cls, path: Union[str, Path]) -> "PPO":
+    def __load(cls, path: Union[str, Path], *, env=None) -> "PPO":
         """Load a PPO model from disk (internal method).
 
         This private method handles the complete restoration of a saved PPO agent,
@@ -2262,7 +2307,14 @@ class PPO(BaseRLModel):
             allowed = {name for name in sig.parameters.keys() if name != "self"}
             return {k: v for k, v in kwargs.items() if k in allowed}
 
-        if "tensoraerospace" in config["env"]["name"]:
+        if env is None and config["env"]["name"].endswith(".SyncVectorEnv"):
+            children = config["env"]["params"].get("vector_children")
+            if not children:
+                raise ValueError("Pass env= to load a custom SyncVectorEnv checkpoint")
+            env = gym.vector.SyncVectorEnv(
+                [partial(gym.make, **spec) for spec in children]
+            )
+        elif env is None and "tensoraerospace" in config["env"]["name"]:
             env_cls = get_class_from_string(config["env"]["name"])
             raw_params = dict(config.get("env", {}).get("params", {}) or {})
             env_params = deserialize_env_params(raw_params)
@@ -2283,7 +2335,7 @@ class PPO(BaseRLModel):
                 ):
                     env_params["device"] = "cpu"
             env = env_cls(**env_params)
-        else:
+        elif env is None:
             env = get_class_from_string(config["env"]["name"])()
         policy_params = dict(config["policy"]["params"])
         if "device" in policy_params:
@@ -2358,6 +2410,8 @@ class PPO(BaseRLModel):
         repo_name: str,
         access_token: Optional[str] = None,
         version: Optional[str] = None,
+        *,
+        env: Any = None,
     ) -> "PPO":
         """Load a pretrained PPO model from local path or Hugging Face Hub.
 
@@ -2375,6 +2429,8 @@ class PPO(BaseRLModel):
                 Only required for private models. Defaults to None.
             version: Specific version/tag of the model to load from Hub.
                 Defaults to None (loads latest version).
+            env: Optional compatible environment, required for custom vector
+                factories that cannot be rebuilt from registered Gymnasium IDs.
 
         Returns:
             Loaded PPO agent instance ready for inference or further training.
@@ -2395,9 +2451,9 @@ class PPO(BaseRLModel):
         """
         path = Path(repo_name)
         if path.exists():
-            new_agent = cls.__load(path)
+            new_agent = cls.__load(path, env=env)
             return new_agent
         else:
             folder_path = super().from_pretrained(repo_name, access_token, version)
-            new_agent = cls.__load(folder_path)
+            new_agent = cls.__load(folder_path, env=env)
             return new_agent

@@ -132,3 +132,10 @@ def test_select_action_batch_rejects_rank1_input():
     except ValueError:
         return
     assert False, "Expected ValueError for rank-1 states"
+
+
+def test_squashed_log_jacobian_has_zero_gradient_at_origin():
+    u = torch.tensor([0.0], requires_grad=True)
+    log_jacobian = 2 * (np.log(2) - u - _softplus_stable(-2 * u))
+    (grad,) = torch.autograd.grad(log_jacobian.sum(), u)
+    torch.testing.assert_close(grad, torch.zeros_like(u))

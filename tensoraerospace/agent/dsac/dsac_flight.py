@@ -48,12 +48,8 @@ def calculate_huber_loss(td_error: torch.Tensor, k: float = 1.0) -> torch.Tensor
 
 
 def _softplus_stable(x: torch.Tensor) -> torch.Tensor:
-    """Numerically stable softplus: log(1 + exp(x)).
-
-    We avoid relying on torch.nn.functional.softplus here because some type
-    checkers in this repo mis-detect its callability.
-    """
-    return torch.log1p(torch.exp(-torch.abs(x))) + torch.clamp(x, min=0.0)
+    """Stable log(1 + exp(x)) with the correct derivative of 1/2 at zero."""
+    return torch.logaddexp(x, torch.zeros_like(x))
 
 
 def quantile_huber_loss(
