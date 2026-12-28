@@ -1,3 +1,11 @@
 {
-  "vulnerabilities": []
+  "vulnerabilities": [
+    {
+      "name": "pillow",
+      "version": "13.0.0",
+      "id": "CVE-2026-137940",
+      "reason": "No patched release yet. The F-16 renderers decode generated PNGs and never use PIL.ImageMath. Remove this entry when upgrading Pillow.",
+      "advisory": "https://github.com/advisories/GHSA-rr9w-vmjp-9cg9"
+    }
+  ]
 }
