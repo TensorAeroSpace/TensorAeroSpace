@@ -144,7 +144,7 @@ jobs:
 
       - name: 💬 Pytest coverage comment
         if: github.event_name == 'pull_request' && matrix.python-version == '3.11'
-        uses: MishaKav/pytest-coverage-comment@v1.12.3
+        uses: MishaKav/pytest-coverage-comment@v1.13.1
         with:
           pytest-coverage-path: ./pytest-coverage.txt
           pytest-xml-coverage-path: ./coverage.xml
@@ -338,7 +338,7 @@ jobs:
 
       - name: 💬 Post sticky PR comment
         if: github.event_name == 'pull_request'
-        uses: marocchino/sticky-pull-request-comment@v3
+        uses: marocchino/sticky-pull-request-comment@v4
         with:
           recreate: true
           header: docstring-coverage

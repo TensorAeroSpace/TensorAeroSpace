@@ -17,7 +17,7 @@ from packaging.markers import InvalidMarker, Marker, default_environment
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BASELINE = ROOT / ".github" / "pip-audit-baseline.json"
 DEFAULT_LOCK_FILE = ROOT / "poetry.lock"
-DEFAULT_GROUPS = ("main", "dev", "test")
+DEFAULT_GROUPS = ("main", "dev", "test", "jupyter")
 
 
 AuditKey = tuple[str, str, str]
@@ -140,14 +140,21 @@ def parse_audit_json(result: subprocess.CompletedProcess[str]) -> dict[str, Any]
     return json.loads(raw[start : end + 1])
 
 
-def current_vulnerabilities(payload: dict[str, Any]) -> set[AuditKey]:
+def current_vulnerabilities(
+    payload: dict[str, Any],
+) -> tuple[set[AuditKey], set[AuditKey]]:
+    """Only allow baseline exceptions while no fixed version is available."""
     keys = set()
+    unpatched = set()
     for dependency in payload.get("dependencies", []):
         name = str(dependency.get("name", "")).lower()
         version = str(dependency.get("version", ""))
         for vulnerability in dependency.get("vulns", []):
-            keys.add((name, version, str(vulnerability.get("id", ""))))
-    return keys
+            key = (name, version, str(vulnerability.get("id", "")))
+            keys.add(key)
+            if vulnerability.get("fix_versions") == []:
+                unpatched.add(key)
+    return keys, unpatched
 
 
 def format_key(key: AuditKey) -> str:
@@ -217,8 +224,9 @@ def main() -> int:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1
 
-    current = current_vulnerabilities(payload)
-    new_vulnerabilities = sorted(current - baseline)
+    current, unpatched = current_vulnerabilities(payload)
+    exceptions = baseline & unpatched
+    blocked = sorted(current - exceptions)
     resolved = sorted(baseline - current)
 
     print(f"Current dependency vulnerabilities: {len(current)}")
@@ -229,9 +237,12 @@ def main() -> int:
         for key in resolved:
             print(f"- {format_key(key)}")
 
-    if new_vulnerabilities:
-        print("New dependency vulnerabilities:")
-        for key in new_vulnerabilities:
+    for key in sorted(exceptions):
+        print(f"Unpatched baseline exception: {format_key(key)}")
+
+    if blocked:
+        print("New vulnerabilities or baseline entries with available fixes:")
+        for key in blocked:
             print(f"- {format_key(key)}")
         return 1
 

@@ -10,7 +10,7 @@
 **Jobs:**
 - **⚡ Quick Test (Python 3.11, Ubuntu)**: `poetry check --lock`, установка runtime/test зависимостей, `compileall`, быстрые env-тесты и import smoke.
 - **📝 Code Quality Check**: `black --check`, `isort --check-only`, fatal `flake8`, baseline gate для `flake8` и `ruff`.
-- **🔒 Dependency Security Check**: `pip-audit` по `poetry.lock` для групп `main,dev,test` через baseline gate.
+- **🔒 Dependency Security Check**: `pip-audit` по `poetry.lock` для групп `main,dev,test,jupyter` через baseline gate.
 
 ### Main CI (`action.yml`)
 **Триггеры:** pull request в `main`/`develop`, ручной запуск.
@@ -82,7 +82,9 @@
 
 Новые PR не должны увеличивать baseline. Уменьшать значения можно отдельными PR после исправления долга.
 
-Текущие dependency vulnerabilities зафиксированы в `.github/pip-audit-baseline.json` как точные `package + version + advisory id`. Gate по умолчанию строит временный pinned requirements из `poetry.lock` для групп `main,dev,test` и запускает `pip-audit --no-deps --disable-pip`, поэтому результат не зависит от случайного состояния локальной `.venv`. Если запись исчезла после обновления зависимости, gate показывает её как resolved и продолжает проходить.
+Текущие dependency vulnerabilities зафиксированы в `.github/pip-audit-baseline.json` как точные `package + version + advisory id`. Gate по умолчанию строит временный pinned requirements из `poetry.lock` для групп `main,dev,test,jupyter` и запускает `pip-audit --no-deps --disable-pip`, поэтому результат не зависит от случайного состояния локальной `.venv`. Если запись исчезла после обновления зависимости, gate показывает её как resolved и продолжает проходить.
+
+Исключение действует, пока `pip-audit` возвращает пустой список `fix_versions`. Как только появляется исправленная версия, CI снова блокирует сборку. При обновлении зависимости удалите соответствующую запись из baseline.
 
 Package thresholds находятся в `.github/package-gate.json`:
 - количество wheel/sdist artifacts;

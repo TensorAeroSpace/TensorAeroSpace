@@ -101,7 +101,7 @@
 | **CPU** | 4 ядра, AVX | 8+ ядер, AVX2/FMA |
 | **RAM** | 8 ГБ | 16–32 ГБ для RL/Simulink |
 | **GPU** | Необязательно | NVIDIA RTX с ≥8 ГБ VRAM для SAC/DSAC/PPO, поддержка CUDA ≥ 12.0 |
-| **Python** | 3.11–3.13 | 3.11/3.12 |
+| **Python** | 3.11.5–3.13 | 3.11/3.12 |
 | **Доп. ПО** | Git, Poetry или pip, Docker | MATLAB/Simulink R2022b+ (Simulink-примеры), Unity 2021.3.5f1/2023.2.20f1 |
 
 ### 📦 Установка

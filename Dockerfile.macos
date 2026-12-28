@@ -1,5 +1,6 @@
-# Base image tuned for Apple Silicon / macOS hosts running Docker Desktop (linux/arm64)
-FROM --platform=linux/arm64 python:3.12-slim AS base
+# Docker Desktop uses linux/arm64 on Apple Silicon. Pass --platform=linux/arm64
+# when cross-building this image on another host.
+FROM python:3.13-slim AS base
 
 ENV POETRY_VERSION=2.2.1 \
     PYTHONUNBUFFERED=1 \
