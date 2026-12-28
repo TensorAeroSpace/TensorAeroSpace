@@ -338,7 +338,7 @@ jobs:
 
       - name: 💬 Post sticky PR comment
         if: github.event_name == 'pull_request'
-        uses: marocchino/sticky-pull-request-comment@v3
+        uses: marocchino/sticky-pull-request-comment@v4
         with:
           recreate: true
           header: docstring-coverage
