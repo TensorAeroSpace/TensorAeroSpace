@@ -101,7 +101,7 @@ Each area has working examples and documentation (see [📚 Examples & guides](#
 | **CPU** | 4 cores, AVX | 8+ cores, AVX2/FMA |
 | **RAM** | 8 GB | 16–32 GB for RL/Simulink |
 | **GPU** | Optional | NVIDIA RTX with ≥8 GB VRAM for SAC/DSAC/PPO, CUDA ≥ 12.0 |
-| **Python** | 3.11–3.13 | 3.11/3.12 |
+| **Python** | 3.11.5–3.13 | 3.11/3.12 |
 | **Optional** | Git, Poetry or pip, Docker | MATLAB/Simulink R2022b+ (Simulink examples), Unity 2021.3.5f1/2023.2.20f1 |
 
 ### 📦 Installation
