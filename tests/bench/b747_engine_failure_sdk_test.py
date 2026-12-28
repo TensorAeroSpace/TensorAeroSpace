@@ -105,3 +105,42 @@ def test_tracking_metric_does_not_accept_constant_offset_as_recovery():
     assert result["heading_rmse_deg"] == pytest.approx(0.2)
     assert result["recovery_s"] is None
     assert result["angle_iae_deg_s"] == pytest.approx(0.4)
+
+
+def test_b747_envelope_and_control_metrics_share_decimal_window_boundaries():
+    cfg = B747EngineFailureBenchmark(dt=0.1)
+    states = np.zeros((5, 12))
+    states[:, 0] = cfg.airspeed_ft_s
+    states[:, 11] = -cfg.altitude_ft
+    states[3, [0, 11]] += [12, 42]
+    actions = np.zeros((4, 4))
+    actions[2, 1] = np.deg2rad(3)
+    before = cfg.evaluate(states, actions, start=0, end=0.3)
+    after = cfg.evaluate(states, actions, start=0.3, end=0.4)
+    assert before["peak_speed_error_ft_s"] == 12
+    assert before["peak_height_error_ft"] == 42
+    assert before["surface_peak_deg"] == pytest.approx(3)
+    assert after["peak_speed_error_ft_s"] == after["peak_height_error_ft"] == 0
+    assert after["surface_peak_deg"] == 0
+
+
+@pytest.mark.parametrize("channel", [0, 3])
+def test_b747_rejects_nonfinite_actions_outside_lateral_channels(channel):
+    actions = np.zeros((3, 4))
+    actions[0, channel] = np.nan
+    with pytest.raises(ValueError, match="finite"):
+        B747EngineFailureBenchmark(dt=0.1).evaluate(
+            np.zeros((4, 12)), actions, start=0, end=0.3
+        )
+
+
+def test_no_before_metrics_when_fault_precedes_first_output_sample():
+    cfg = B747EngineFailureBenchmark(duration=0.1, dt=0.02, fault_time=0.01)
+    run = cfg.run("PID", fault=True)
+    assert run["before"] is None
+    assert run["after"]["angle_iae_deg_s"] == run["whole"]["angle_iae_deg_s"]
+
+
+def test_b747_duration_must_be_on_the_grid_even_for_long_runs():
+    with pytest.raises(ValueError, match="align"):
+        B747EngineFailureBenchmark(duration=1000.001, dt=0.01)

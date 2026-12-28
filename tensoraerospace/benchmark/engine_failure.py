@@ -26,7 +26,7 @@ from tensoraerospace.agent.pid import B747LongitudinalHold, LateralAircraftPID
 from tensoraerospace.agent.pid.aircraft import B747_LATERAL_PID_GAINS
 from tensoraerospace.envs.b747_nonlinear import NonlinearB747Env
 
-from .bench import ControlBenchmark
+from .bench import ControlBenchmark, _sample_position, _tracking_mask
 
 
 @dataclass(frozen=True)
@@ -90,7 +90,7 @@ class B747EngineFailureBenchmark:
             or not isinstance(self.substeps, (int, np.integer))
         ):
             raise ValueError("Invalid engine/substeps")
-        if not np.isclose(self.duration / self.dt, round(self.duration / self.dt)):
+        if not _sample_position(self.duration, self.dt).is_integer():
             raise ValueError("Duration must align with control steps")
 
     @property
@@ -199,6 +199,7 @@ class B747EngineFailureBenchmark:
             or states.shape[1] != 12
             or actions.shape != (len(states) - 1, 4)
             or not np.isfinite(states).all()
+            or not np.isfinite(actions).all()
         ):
             raise ValueError(
                 "Expected complete finite 12-state and four-action trajectories"
@@ -212,8 +213,7 @@ class B747EngineFailureBenchmark:
             tolerance=0.05,
             actions=np.rad2deg(actions[:, 1:3]),
         )
-        times = np.arange(len(states)) * self.dt
-        mask = (times > start) & (times <= end)
+        mask = _tracking_mask(len(states), self.dt, start, end)
         return dict(
             roll_rmse_deg=float(result["rmse"][0]),
             heading_rmse_deg=float(result["rmse"][1]),
@@ -353,7 +353,7 @@ class B747EngineFailureBenchmark:
             ),
             "before": (
                 self.evaluate(state_array, action_array, start=0, end=self.fault_time)
-                if self.fault_time > 0
+                if _sample_position(self.fault_time, self.dt) >= 1
                 else None
             ),
             "after": self.evaluate(

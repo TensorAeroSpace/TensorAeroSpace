@@ -10,6 +10,7 @@ Main components:
     - Interactive visualization using Plotly
 """
 
+import math
 from typing import Dict
 
 import numpy as np
@@ -37,6 +38,35 @@ from .function import (
 
 # Color palette for plots
 COLORS = ["#2E86AB", "#A23B72", "#F18F01", "#C73E1D", "#6A994E", "#7209B7"]
+
+
+def _sample_position(seconds: float, dt: float) -> float:
+    """Snap roundoff at a sample boundary while keeping off-grid times."""
+    position = float(seconds / dt)
+    if not math.isfinite(position):
+        raise ValueError("Invalid sample position")
+    nearest = round(position)
+    # For example, 0.3 / 0.1 is just below 3 in binary floating point.
+    return (
+        float(nearest)
+        if abs(position - nearest) <= 4 * math.ulp(position)
+        else position
+    )
+
+
+def _tracking_mask(count: int, dt: float, start: float, end: float) -> np.ndarray:
+    """Select output timestamps in (start, end] on a uniform sampling grid."""
+    if not np.isfinite(start) or not np.isfinite(end) or start < 0 or end <= start:
+        raise ValueError("Invalid assessment window")
+    first = _sample_position(start, dt)
+    last = _sample_position(end, dt)
+    if last > count - 1:
+        raise ValueError("Invalid assessment window")
+    indices = np.arange(count)
+    mask = (indices > first) & (indices <= last)
+    if not mask.any():
+        raise ValueError("Empty assessment window")
+    return mask
 
 
 class ControlBenchmark:
@@ -159,8 +189,9 @@ class ControlBenchmark:
         ref, response = find_step_function(reference, output, signal_val)
         if not np.allclose(ref, reference[-1]):
             raise ValueError("Expected one constant reference after the step")
+        band = tolerance * abs(amplitude)
         outside = np.flatnonzero(
-            abs(response - reference[-1]) > tolerance * abs(amplitude)
+            (response < reference[-1] - band) | (response > reference[-1] + band)
         )
         settled = int(outside[-1] + 1) if len(outside) else 0
         metrics["command_settling_time"] = (
@@ -199,7 +230,9 @@ class ControlBenchmark:
         output, reference, times, mask = self._tracking_samples(
             reference, output, dt, start, end
         )
-        error = reference[mask] - output[mask]
+        target = reference[mask]
+        measured = output[mask]
+        error = target - measured
         result = dict(
             rmse=np.sqrt(np.mean(error**2, axis=0)),
             mae=np.mean(abs(error), axis=0),
@@ -218,7 +251,12 @@ class ControlBenchmark:
                 raise ValueError(
                     "tolerance must be positive, scalar or one per channel"
                 )
-            outside = np.flatnonzero(np.any(abs(error) > tolerance, axis=1))
+            outside = np.flatnonzero(
+                np.any(
+                    (measured < target - tolerance) | (measured > target + tolerance),
+                    axis=1,
+                )
+            )
             settled = int(outside[-1] + 1) if len(outside) else 0
             result["recovery_time"] = (
                 float(times[mask][settled] - start) if settled < len(error) else None
@@ -266,17 +304,7 @@ class ControlBenchmark:
             raise ValueError("reference must be finite and dt positive")
         times = np.arange(len(output)) * dt
         end = times[-1] if end is None else float(end)
-        if (
-            not np.isfinite(start)
-            or not np.isfinite(end)
-            or start < 0
-            or end <= start
-            or end > times[-1] + 1e-10
-        ):
-            raise ValueError("Invalid assessment window")
-        mask = (times > start) & (times <= end)
-        if not mask.any():
-            raise ValueError("Empty assessment window")
+        mask = _tracking_mask(len(output), dt, start, end)
         return output, reference, times, mask
 
     # Backward-compatible alias for the old misspelled method name

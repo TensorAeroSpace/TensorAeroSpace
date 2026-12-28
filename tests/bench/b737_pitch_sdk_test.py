@@ -154,3 +154,19 @@ def test_early_truncation_cannot_be_reported_as_a_completed_run(plant):
     experiment.validate_transition(state, False, True, experiment.steps - 1)
     with pytest.raises(RuntimeError, match="configured horizon"):
         experiment.validate_transition(state, False, False, experiment.steps - 1)
+
+
+def test_pitch_metrics_include_last_sample_of_decimal_horizon():
+    cfg = B737PitchStepBenchmark(duration=0.3, step_time=0.1, dt=0.1)
+    states = np.zeros((4, 12))
+    states[:, 7] = cfg.reference
+    states[-1, 7] = 0.0
+    windows, _ = cfg.evaluate(states, np.zeros((3, 4)))
+    for metrics in windows.values():
+        assert np.rad2deg(metrics["iae"]) == pytest.approx(0.1)
+        assert metrics["command_settling_time"] is None
+
+
+def test_long_horizon_does_not_relax_grid_alignment():
+    with pytest.raises(ValueError, match="integer multiples"):
+        B737PitchStepBenchmark(duration=1000.001, dt=0.01)

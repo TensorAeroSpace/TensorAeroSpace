@@ -11,7 +11,7 @@ from tensoraerospace.aerospacemodel.b737.nonlinear import (
 )
 from tensoraerospace.envs.b737_nonlinear import NonlinearB737Env
 
-from .bench import ControlBenchmark
+from .bench import ControlBenchmark, _sample_position
 
 
 @dataclass(frozen=True)
@@ -57,7 +57,7 @@ class B737PitchStepBenchmark:
         if not 0 < self.step_time < self.duration or self.step_deg == 0:
             raise ValueError("a nonzero step must occur strictly inside the episode")
         for value in (self.duration, self.step_time):
-            if not np.isclose(value / self.dt, round(value / self.dt)):
+            if not _sample_position(value, self.dt).is_integer():
                 raise ValueError(
                     "duration and step time must be integer multiples of dt"
                 )
@@ -73,10 +73,14 @@ class B737PitchStepBenchmark:
         return np.arange(self.steps + 1) * self.dt
 
     @property
+    def _step_index(self):
+        return round(self.step_time / self.dt)
+
+    @property
     def reference(self):
         """Pitch deviation [rad], including the final observation timestamp."""
         result = np.zeros(self.steps + 1)
-        result[round(self.step_time / self.dt) :] = np.deg2rad(self.step_deg)
+        result[self._step_index :] = np.deg2rad(self.step_deg)
         return result
 
     def validate_transition(self, state, terminated, truncated, step):
@@ -109,16 +113,19 @@ class B737PitchStepBenchmark:
         time, reference = (self.time, self.reference)
         output = states[:, 7] - states[0, 7]
         error_deg = np.rad2deg(reference - output)
-        post = time >= self.step_time
+        step = self._step_index
+        post = slice(step, None)
         windows = {}
+        first_end = min(self.steps, step + int(_sample_position(15.0, self.dt)))
         for label, end in (
-            ("First 15 s after step", min(self.duration, self.step_time + 15)),
-            ("Full post-step interval", self.duration),
+            ("First 15 s after step", first_end),
+            ("Full post-step interval", self.steps),
         ):
-            mask = (time >= max(0, self.step_time - 1)) & (time <= end)
+            # Keep one pre-step sample to identify the direction of the command.
+            window = slice(step - 1, end + 1)
             metrics = ControlBenchmark().benchmarking_step_response(
-                reference[mask],
-                output[mask],
+                reference[window],
+                output[window],
                 signal_val=0.0,
                 dt=self.dt,
             )
@@ -238,7 +245,7 @@ class B737PitchStepBenchmark:
         ax[4].set(
             title="Vertical motion (fixed trim throttle)", ylabel="Altitude change [ft]"
         )
-        post = time >= self.step_time
+        post = slice(self._step_index, None)
         integral = np.cumsum(abs(error[post])) * self.dt
         ax[5].plot(
             time[post], integral, color="#8064a2", label="Post-step cumulative IAE"
