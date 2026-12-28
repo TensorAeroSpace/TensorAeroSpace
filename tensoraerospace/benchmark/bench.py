@@ -10,13 +10,14 @@ Main components:
     - Interactive visualization using Plotly
 """
 
-import math
 from typing import Dict
 
 import numpy as np
 import plotly.express as px
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
+
+from tensoraerospace.utils import _sample_position
 
 from .function import (
     _falling_step,
@@ -39,20 +40,6 @@ from .function import (
 
 # Color palette for plots
 COLORS = ["#2E86AB", "#A23B72", "#F18F01", "#C73E1D", "#6A994E", "#7209B7"]
-
-
-def _sample_position(seconds: float, dt: float) -> float:
-    """Snap roundoff at a sample boundary while keeping off-grid times."""
-    position = float(seconds / dt)
-    if not math.isfinite(position):
-        raise ValueError("Invalid sample position")
-    nearest = round(position)
-    # For example, 0.3 / 0.1 is just below 3 in binary floating point.
-    return (
-        float(nearest)
-        if abs(position - nearest) <= 4 * math.ulp(position)
-        else position
-    )
 
 
 def _tracking_mask(count: int, dt: float, start: float, end: float) -> np.ndarray:

@@ -12,6 +12,8 @@ import gymnasium as gym
 import numpy as np
 from scipy.signal import cont2discrete
 
+from tensoraerospace.utils import _sample_position
+
 from .metrics import TrialRejected
 
 _KINDS = {
@@ -84,7 +86,7 @@ class ExperimentEnvironment:
         if (
             not np.isfinite(self.dt)
             or self.dt <= 0
-            or not np.isclose(duration / self.dt, round(duration / self.dt))
+            or not _sample_position(duration, self.dt).is_integer()
         ):
             raise ValueError(
                 "Positive finite dt and duration must give an integer number of steps"

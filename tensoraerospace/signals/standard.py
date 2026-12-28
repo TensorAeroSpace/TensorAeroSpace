@@ -9,6 +9,8 @@ from typing import Optional
 
 import numpy as np
 
+from tensoraerospace.utils import _at_or_after
+
 
 def unit_step(
     tp: np.ndarray,
@@ -43,7 +45,7 @@ def unit_step(
         >>> # Creates a step of amplitude 5 starting at t=5s
     """
     _ = dt  # kept for backward-compatibility
-    mask = (tp >= time_step).astype(float)
+    mask = _at_or_after(tp, time_step).astype(float)
     if output_rad:
         return np.asarray(np.deg2rad(degree) * mask)
     return np.asarray(float(degree) * mask)
@@ -175,7 +177,9 @@ def pulse(
         >>> pulse_sig = pulse(t, amplitude=5.0, time_start=3.0, width=2.0)
         >>> # Creates a pulse from t=3s to t=5s with amplitude 5.0
     """
-    return amplitude * ((tp >= time_start) & (tp < time_start + width))
+    return amplitude * (
+        _at_or_after(tp, time_start) & ~_at_or_after(tp, time_start + width)
+    )
 
 
 def square_wave(
@@ -360,11 +364,10 @@ def doublet(
         ...                       time_start=3.0, width=1.0)
         >>> # 5-degree doublet maneuver starting at t=3s
     """
-    positive_pulse = amplitude * ((tp >= time_start) & (tp < time_start + width))
-    negative_pulse = -amplitude * (
-        (tp >= time_start + width) & (tp < time_start + 2 * width)
-    )
-    return positive_pulse + negative_pulse
+    start = _at_or_after(tp, time_start)
+    middle = _at_or_after(tp, time_start + width)
+    end = _at_or_after(tp, time_start + 2 * width)
+    return amplitude * (start & ~middle) - amplitude * (middle & ~end)
 
 
 def multi_step(tp: np.ndarray, step_times: list, step_values: list) -> np.ndarray:
@@ -400,7 +403,7 @@ def multi_step(tp: np.ndarray, step_times: list, step_values: list) -> np.ndarra
 
     signal = np.zeros_like(tp, dtype=float)
     for time, value in zip(step_times, step_values):
-        signal += value * (tp >= time)
+        signal += value * _at_or_after(tp, time)
 
     return signal
 
