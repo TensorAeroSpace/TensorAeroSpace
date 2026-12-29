@@ -1,6 +1,6 @@
 # Docker Desktop uses linux/arm64 on Apple Silicon. Pass --platform=linux/arm64
 # when cross-building this image on another host.
-FROM python:3.15-slim AS base
+FROM python:3.13-slim AS base
 
 ENV POETRY_VERSION=2.2.1 \
     PYTHONUNBUFFERED=1 \
