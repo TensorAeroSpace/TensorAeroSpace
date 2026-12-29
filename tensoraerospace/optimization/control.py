@@ -7,6 +7,7 @@ import inspect
 import json
 import math
 import random
+import statistics
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
@@ -427,7 +428,11 @@ class ControlOptimizer(HyperParamOptimizationOptuna):
 
     def _aggregate(self, values):
         """Reduce case scores using the configured mean or worst-case objective."""
-        return float(np.mean(values) if self.aggregation == "mean" else max(values))
+        # A finite mean may have an unrepresentable intermediate sum. The
+        # standard library accumulates exact ratios before the final division.
+        return float(
+            statistics.mean(values) if self.aggregation == "mean" else max(values)
+        )
 
     def _objective(self, trial):
         """Score all scenario/seed cases, retaining diagnostics for rejected trials."""

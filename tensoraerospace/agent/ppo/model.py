@@ -35,6 +35,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from tqdm import tqdm
 
+from .._transitions import final_observations
 from ..base import (
     BaseRLModel,
     TheEnvironmentDoesNotMatch,
@@ -950,13 +951,11 @@ class PPO(BaseRLModel):
         bonus = torch.zeros((timeout.numel(), 1), device=self.device)
         if not torch.any(timeout):
             return bonus
-        final_obs = info.get("final_observation") if isinstance(info, dict) else None
+        final_obs, valid = final_observations(info)
         if final_obs is not None:
             next_obs = final_obs
-            if vector and "_final_observation" in info:
-                timeout = timeout & self._to_tensor(
-                    info["_final_observation"], dtype=torch.bool
-                ).reshape(-1)
+            if vector and valid is not None:
+                timeout = timeout & self._to_tensor(valid, dtype=torch.bool).reshape(-1)
         elif bool(getattr(self.env, "auto_reset", False)):
             return bonus
         if torch.any(timeout):

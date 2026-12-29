@@ -2,11 +2,12 @@
 for controlling longitudinal dynamics of Boeing 747.
 
 - Build `ImprovedB747Env` environment with sinusoidal pitch reference.
-- Load pretrained policy from Hugging Face or local folder via DDPG.from_pretrained.
+- Load the local example_ddpg_b747_improved.ipynb checkpoint by default.
+- Use --repo to select a .pt file, an exported model folder, or a Hub model.
 - Run one episode in evaluation mode and (optionally) visualize.
 
 Usage:
-    python ddpg-b747-render.py --render --repo TensorAeroSpace/ddpg-b747 \
+    python ddpg-b747-render.py --render --repo runs/ddpg_b747_improved/ckpt_last.pt \
         --dt 0.1 --tn 200
 
 Where:
@@ -17,6 +18,7 @@ Where:
 """
 
 import argparse
+from pathlib import Path
 
 import numpy as np
 
@@ -100,8 +102,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--repo",
         type=str,
-        default="TensorAeroSpace/ddpg-b747",
-        help="Hugging Face repo id or local path to weights",
+        default=None,
+        help="Local .pt checkpoint, model folder, or Hugging Face model ID",
     )
     parser.add_argument(
         "--dt", type=float, default=0.1, help="Discretization step, sec"
@@ -128,8 +130,25 @@ def main() -> None:
     args = parse_args()
 
     env = build_env(dt=args.dt, tn=args.tn, render=args.render)
-    agent = DDPG.from_pretrained(args.repo)
     try:
+        # The training notebook writes a single .pt file under its runs folder.
+        source = args.repo
+        if source is None:
+            relative = Path("runs/ddpg_b747_improved/ckpt_last.pt")
+            local = Path(__file__).parent / relative
+            source = str(local if local.is_file() else relative)
+            if not Path(source).is_file():
+                raise FileNotFoundError(
+                    "Run example_ddpg_b747_improved.ipynb first or pass --repo "
+                    "with a DDPG checkpoint path or model ID."
+                )
+        if Path(source).is_file():
+            agent = DDPG(env, value_lr=1e-3, policy_lr=1e-4, replay_buffer_size=1)
+            agent.load(
+                source, load_optimizer=False, load_replay=False, load_noise=False
+            )
+        else:
+            agent = DDPG.from_pretrained(source)
         evaluate_episode(agent, env, render=args.render)
     finally:
         try:

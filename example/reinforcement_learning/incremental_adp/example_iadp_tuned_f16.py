@@ -2,7 +2,9 @@
 
 The library's iADP equations are unchanged. The integral variant supplies
 x = [q, z], reference = [q_ref, 0], z_next = z + dt * (q_ref - q), and penalizes
-both rate error and accumulated error. No external PID correction is added.
+both rate error and accumulated error. The integral experiment limits the fitted
+quadratic cost relative to the nominal prior. Set integral_cost_margin=None for
+the unmodified least-squares fit. No external PID correction is added.
 """
 
 from __future__ import annotations
@@ -14,12 +16,16 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
-from scipy.linalg import solve_discrete_are
+from scipy.linalg import eigh, solve_discrete_are
 
 from tensoraerospace.agent.iadp import IADPAgent
 
-from . import example_iadp_small_fault_f16 as baseline
-from . import example_iadp_vs_pid_f16 as comparison
+if __package__:
+    from . import example_iadp_small_fault_f16 as baseline
+    from . import example_iadp_vs_pid_f16 as comparison
+else:  # Running the file directly from the examples directory.
+    import example_iadp_small_fault_f16 as baseline
+    import example_iadp_vs_pid_f16 as comparison
 
 
 @dataclass(frozen=True)
@@ -32,6 +38,9 @@ class Tuning:
     window: int = 300
     every: int = 10
     min_samples: int = 300
+    # In the integral demo, limit the change in predicted cost in any
+    # direction relative to the nominal Riccati solution. None disables it.
+    integral_cost_margin: float | None = 0.10
 
 
 INTEGRAL_TUNING = Tuning()
@@ -39,7 +48,31 @@ RATE_TUNING = Tuning(
     r_scale=0.10042337710735787,
     integral_weight=0.0,
     covariance=20246.43637460468,
+    integral_cost_margin=None,
 )
+
+
+# Remove the shared integral offset. The demonstration uses z_ref = 0,
+# so only the leading three coordinates are identifiable in a rollout.
+_INTEGRAL_LIFT = np.array([[1, 0, 0, 0], [0, 1, 0, -1], [0, 0, 1, 0]])
+
+
+def bounded_integral_critic(candidate, prior, margin):
+    """Bound the quadratic cost relative to the healthy discounted LQR prior.
+
+    During nearly perfect tracking q and q_ref become almost collinear.
+    Unconstrained least squares can then reverse the integral feedback.
+    In generalized eigenvector coordinates the nominal cost is the identity.
+    Restricting the relative eigenvalues protects every state direction and
+    lifting back preserves the zero cost of a common integral offset.
+    """
+    if not 0 < margin < 1:
+        raise ValueError("integral_cost_margin must lie between 0 and 1")
+    nominal = prior[:3, :3]
+    values, vectors = eigh(candidate[:3, :3], nominal)
+    basis = _INTEGRAL_LIFT.T @ nominal @ vectors
+    bounded = (basis * np.clip(values, 1 - margin, 1 + margin)) @ basis.T
+    return (bounded + bounded.T) / 2
 
 
 def make_agent(cfg, tuning):
@@ -74,7 +107,7 @@ def make_agent(cfg, tuning):
         # [q, z - z_ref, q_ref] and lift back to the full agent coordinates.
         # This preserves the same dynamics/cost without asking the Riccati
         # solver to recover a null eigenvalue to machine precision.
-        lift = np.array([[1, 0, 0, 0], [0, 1, 0, -1], [0, 0, 1, 0]])
+        lift = _INTEGRAL_LIFT
         F_prior, G_prior = F_prior[:3, :3], G_prior[:3]
         Q_aug = Q_aug[:3, :3]
     P_prior = solve_discrete_are(
@@ -122,6 +155,8 @@ def rollout(
     initial_state, agent, _ = make_agent(cfg, tuning)
     reference = comparison.reference_signal(cfg, training=training)
     use_integral = tuning.integral_weight > 0
+    nominal_critic = agent.P.copy()
+    margin = tuning.integral_cost_margin if use_integral else None
     augmented_reference = (
         np.vstack([reference, np.zeros_like(reference)]) if use_integral else reference
     )
@@ -169,6 +204,7 @@ def rollout(
                     agent.rls.Phi.copy(),
                     agent.P.copy(),
                 )
+            previous_critic = agent.P
             agent.learn(features_next, augmented_reference, k, applied_action=applied)
             if frozen:
                 agent.rls.theta[:], agent.rls.Phi[:], agent.P[:] = (
@@ -176,6 +212,8 @@ def rollout(
                     covariance,
                     critic,
                 )
+            elif margin is not None and agent.P is not previous_critic:
+                agent.P = bounded_integral_critic(agent.P, nominal_critic, margin)
             if not all(
                 np.isfinite(x).all()
                 for x in (
@@ -244,6 +282,7 @@ def rollout(
                 np.linalg.norm(agent.rls.theta - event_model)
             ),
             "critic_change_after_event": float(np.linalg.norm(agent.P - event_critic)),
+            "integral_cost_margin": margin,
             "initial_configuration": agent.get_param_env(),
         }
     finally:

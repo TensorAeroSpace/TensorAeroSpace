@@ -383,25 +383,20 @@ def integral_time_absolute_error(
 def oscillation_count(system_signal: np.ndarray, threshold: float = 0.01) -> int:
     """Estimate number of oscillations in the transient response.
 
-    The function counts peaks and valleys above ``threshold`` and estimates the
-    number of full oscillation cycles.
+    A complete cycle needs a peak and a valley. Measure their prominence
+    relative to the surrounding signal so a constant offset has no effect.
 
     Args:
         system_signal: System response signal.
-        threshold: Minimum peak magnitude to be considered. Defaults to ``0.01``.
+        threshold: Minimum prominence of each extremum in signal units.
 
     Returns:
         int: Estimated oscillation count.
     """
-    # Находим пики и впадины
-    peaks, _ = find_peaks(system_signal, height=threshold)
-    valleys, _ = find_peaks(-system_signal, height=threshold)
-
-    # Общее количество экстремумов
-    extrema = len(peaks) + len(valleys)
-
-    # Количество полных колебаний (пара пик-впадина)
-    return extrema // 2
+    signal = np.asarray(system_signal, dtype=float)
+    peaks, _ = find_peaks(signal, prominence=threshold)
+    valleys, _ = find_peaks(-signal, prominence=threshold)
+    return min(len(peaks), len(valleys))
 
 
 def steady_state_value(control_signal: np.ndarray, percentage: float = 0.1) -> float:

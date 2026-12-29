@@ -12,6 +12,7 @@ from tensoraerospace.benchmark.function import (
     integral_absolute_error,
     integral_squared_error,
     integral_time_absolute_error,
+    oscillation_count,
     overshoot,
     rise_time,
     settling_time,
@@ -109,3 +110,22 @@ def test_falling_step_plot_marks_the_output_minimum(monkeypatch):
     marker = next(t for t in shown[0].data if getattr(t, "mode", None) == "markers")
     assert marker.x[0] == pytest.approx(metrics["peak_time"])
     assert marker.y[0] == pytest.approx(-1.2)
+
+
+@pytest.mark.parametrize("offset", [0.0, 1.0e4])
+def test_reject_two_step_reference(offset):
+    ref = offset + np.array([0.0, 0.05, 0.05, 0.1, 0.1, 0.1, 0.1])
+    with pytest.raises(ValueError):
+        ControlBenchmark().benchmarking_step_response(
+            ref, ref.copy(), signal_val=offset, dt=0.1
+        )
+
+
+@pytest.mark.parametrize("offset", [0.0, 1.0])
+def test_one_complete_cycle(offset):
+    signal = offset + np.array([0.0, 0.2, 0.0, -0.2, 0.0])
+    assert oscillation_count(signal, threshold=0.1) == 1
+
+
+def test_noise_around_nonzero_setpoint_has_no_prominent_cycle():
+    assert oscillation_count(np.array([5.0, 5.01, 4.99, 5.01, 5.0]), threshold=0.1) == 0

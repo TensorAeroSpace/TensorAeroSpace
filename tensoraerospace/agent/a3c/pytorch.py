@@ -35,6 +35,7 @@ else:
     except ImportError:  # pragma: no cover - fallback for older environments
         import gym
 
+from .._transitions import transition_observation
 from ..metrics import MetricWriter, create_metric_writer, schema
 from .shared_optim import SharedAdam
 from .utils import push_and_pull, record, set_init, v_wrap
@@ -321,11 +322,7 @@ class Worker(mp.Process):
                 if t == self.max_ep_step - 1:
                     truncated = bool(truncated or not terminated)
                     done = True
-                if done and isinstance(info, Mapping):
-                    for key in ("final_observation", "terminal_observation"):
-                        if info.get(key) is not None:
-                            s_ = info[key]
-                            break
+                s_ = transition_observation(s_, done, info)
                 s_ = np.array(s_, dtype=np.float32, copy=True)
                 r_float = float(r)
                 ep_r += r_float

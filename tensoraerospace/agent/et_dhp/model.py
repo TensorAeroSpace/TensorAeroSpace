@@ -37,7 +37,7 @@ import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sequence, Union
+from typing import Any, Callable, Mapping, Optional, Sequence, Union, cast
 
 import numpy as np
 import torch
@@ -45,6 +45,7 @@ from torch import nn, optim
 
 from tensoraerospace.optimization.agent import OptimizableAgent
 
+from .._transitions import transition_observation
 from ..metrics import MetricWriter, create_metric_writer, schema
 from .event_trigger import EventTrigger
 from .networks import ETDHPActor, ETDHPCritic, PlantModelNN
@@ -319,11 +320,11 @@ class ETDHPAgent(OptimizableAgent):
         tracking error (possibly padded with zero-regulated channels).
         """
         if self._state_transform is not None:
-            return np.asarray(
-                self._state_transform(obs, reference_signal, time_step),
-                dtype=np.float64,
-            ).reshape(-1)
-        return np.asarray(obs, dtype=np.float64).reshape(-1)
+            obs = self._state_transform(obs, reference_signal, time_step)
+        state = np.asarray(obs, dtype=np.float64).reshape(-1)
+        if state.size != self.n_state or not np.isfinite(state).all():
+            raise ValueError("Expected n_state finite values after the state transform")
+        return state
 
     def reset(self) -> None:
         """Re-arm the event trigger for a new episode.
@@ -430,14 +431,29 @@ class ETDHPAgent(OptimizableAgent):
             # learn() replaces the held command only when an event fires.
             return self._last_action.copy()
         self._last_state = x_tilde.copy()
+        self._last_action = self._actor_action(x_tilde)
+        return self._last_action.copy()
+
+    def evaluate_action(
+        self,
+        obs: np.ndarray,
+        reference_signal: np.ndarray | None = None,
+        time_step: int = 0,
+    ) -> np.ndarray:
+        """Evaluate the frozen actor on this sample without changing the event hold.
+
+        Use for sample-by-sample feedback without learning. For event-triggered
+        control use predict() and learn() on each transition.
+        """
+        return self._actor_action(self.obs_to_state(obs, reference_signal, time_step))
+
+    def _actor_action(self, state: np.ndarray) -> np.ndarray:
         self.actor.eval()
         with torch.no_grad():
-            u_t, _ = self.actor(
-                torch.as_tensor(x_tilde, dtype=torch.float32, device=self.device)
+            action, _ = self.actor(
+                torch.as_tensor(state, dtype=torch.float32, device=self.device)
             )
-        u = u_t.detach().cpu().numpy().astype(np.float64)
-        self._last_action = u.copy()
-        return np.asarray(u)
+        return cast(np.ndarray, action.detach().cpu().numpy().astype(np.float64))
 
     def learn(
         self,
@@ -475,6 +491,8 @@ class ETDHPAgent(OptimizableAgent):
         """
         if self._transition_state is None:
             raise RuntimeError("learn() requires predict() for the current transition")
+        if not np.isfinite(dt) or dt <= 0:
+            raise ValueError("dt must be finite and positive")
         x_measured = self.obs_to_state(next_obs, reference_signal, time_step + 1)
         transition_action = self._last_action.copy()
         if applied_action is not None:
@@ -524,12 +542,7 @@ class ETDHPAgent(OptimizableAgent):
         # After updating, recompute the control so it picks up the new
         # weights *immediately* (the event trigger holds the control
         # between triggers, so a stale value would be applied otherwise).
-        self.actor.eval()
-        with torch.no_grad():
-            u_t, _ = self.actor(
-                torch.as_tensor(x_for_update, dtype=torch.float32, device=self.device)
-            )
-        self._last_action = u_t.detach().cpu().numpy().astype(np.float64)
+        self._last_action = self._actor_action(x_for_update)
 
         self.history["triggered"].append(1.0)
         self.history["condition"].append(metrics["condition"])
@@ -705,6 +718,7 @@ class ETDHPAgent(OptimizableAgent):
             self.predict(obs, ref, steps)
             action = self.last_action()
             obs_next, reward, done, truncated, _info = env.step(action)
+            obs_next = transition_observation(obs_next, done or truncated, _info)
             self.global_env_step += 1
             metrics = self.learn(obs_next, ref, steps, dt=dt)
             triggers += int(metrics["triggered"])
@@ -712,6 +726,7 @@ class ETDHPAgent(OptimizableAgent):
             obs = obs_next
             steps += 1
             if max_steps is not None and steps >= max_steps:
+                truncated = bool(truncated or not done)
                 break
 
         if self.writer is not None:

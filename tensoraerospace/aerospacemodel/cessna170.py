@@ -20,12 +20,17 @@ class LongitudinalCessna170(ModelBase):
         self,
         x0: "np.ndarray | list[float]",
         number_time_steps: int,
-        selected_state_output: "list[int] | None" = None,
+        selected_state_output: "list[str] | None" = None,
         t0: float = 0,
         dt: float = 0.01,
         aero_params: "dict | None" = None,
     ) -> None:
-        super().__init__(x0, selected_state_output, t0, dt)
+        initial = np.array(x0, dtype=float).reshape(-1)
+        if initial.size != 4 or not np.isfinite(initial).all():
+            raise ValueError("Expected a finite four-component initial state")
+        if not np.isfinite(dt) or dt <= 0:
+            raise ValueError("dt must be finite and positive")
+        super().__init__(initial, selected_state_output, t0, dt)
 
         # States and controls
         self.selected_states = ["u", "w", "q", "theta"]
@@ -37,7 +42,7 @@ class LongitudinalCessna170(ModelBase):
         )
 
         # Histories
-        self.x_history = [np.array(x0, dtype=float).reshape(-1)]
+        self.x_history = [initial.copy()]
         self.u_history = []
 
         # Physical and aero parameters (can be overridden via aero_params)
@@ -77,7 +82,11 @@ class LongitudinalCessna170(ModelBase):
 
         # Simulation bookkeeping
         self.number_time_steps = number_time_steps
-        self.time_step = 0
+
+    def restart(self) -> None:
+        """Reset histories, preserving the flat state layout used by run_step."""
+        super().restart()
+        self.x_history = [self.x0.copy()]
 
     # ---------- Public API ----------
     def get_param(self) -> dict:
@@ -106,6 +115,9 @@ class LongitudinalCessna170(ModelBase):
                     f"{len(self.control_list)}"
                 )
             )
+
+        if not np.isfinite(u_t).all():
+            raise ValueError("Control commands must be finite")
 
         # Previous control for rate limiting
         if self.u_history:
@@ -200,9 +212,11 @@ class LongitudinalCessna170(ModelBase):
             + self.params["Cm_q"] * qhat
         )
 
-        # Aerodynamic forces/moments in body axes (X forward, Z down)
-        X_aero = -q_dyn * S * CD
-        Z_aero = -q_dyn * S * CL
+        # Lift is perpendicular to velocity and drag opposes velocity.
+        # Rotate from wind to body axes (X forward, Z down).
+        lift, drag = q_dyn * S * CL, q_dyn * S * CD
+        X_aero = lift * np.sin(alpha) - drag * np.cos(alpha)
+        Z_aero = -lift * np.cos(alpha) - drag * np.sin(alpha)
         My_aero = q_dyn * S * cbar * Cm
 
         # Simple thrust model along body X.

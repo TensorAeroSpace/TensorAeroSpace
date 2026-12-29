@@ -15,12 +15,12 @@ dt = 0.01  # Time step in seconds
 duration = 10.0  # Total simulation duration in seconds
 num_steps = int(duration / dt)
 
-# Initial state [u, w, q, theta] in SI units
-# u: longitudinal velocity (m/s)
-# w: normal velocity (m/s)
+# Initial perturbations [u, w, q, theta] about the trim state
+# u: longitudinal velocity (ft/s)
+# w: normal velocity (ft/s)
 # q: pitch rate (rad/s)
 # theta: pitch angle (rad)
-initial_state = np.array([600.0, 0.0, 0.0, 0.0])
+initial_state = np.zeros(4)
 
 # Reference signal: step command for pitch angle
 # Target: 10 degrees pitch
@@ -75,8 +75,8 @@ print("(Close the render window to continue)")
 
 while not done and not truncated:
     # Extract normalized pitch error and pitch rate from observation
-    pitch_error_norm = obs[0, 0]
-    pitch_rate_norm = obs[1, 0]
+    pitch_error_norm = obs[0]
+    pitch_rate_norm = obs[1]
 
     # PD control law (normalized action)
     action = np.clip(Kp * pitch_error_norm - Kd * pitch_rate_norm, -1.0, 1.0).reshape(1)
@@ -92,7 +92,7 @@ while not done and not truncated:
 
     # Print progress every 100 steps
     if step_count % 100 == 0:
-        theta_actual = obs[2, 0] * np.rad2deg(env.max_pitch_rad)
+        theta_actual = obs[2] * np.rad2deg(env.max_pitch_rad)
         print(
             f"Step {step_count:4d}: Pitch = {theta_actual:+6.2f} deg, "
             f"Reward = {reward:+.4f}"

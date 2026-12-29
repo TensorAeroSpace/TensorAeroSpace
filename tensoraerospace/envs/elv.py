@@ -14,6 +14,7 @@ import numpy as np
 from gymnasium import spaces
 
 from tensoraerospace.aerospacemodel import ELVRocket
+from tensoraerospace.envs.utils import tracking_reward
 
 
 class LinearLongitudinalELVRocket(gym.Env):
@@ -61,6 +62,8 @@ class LinearLongitudinalELVRocket(gym.Env):
         self.output_space = (
             output_space if output_space is not None else ["alpha", "q", "theta"]
         )
+        if not self.output_space:
+            raise ValueError("output_space must contain at least one state")
         self.reference_signal = reference_signal
         if reward_func:
             self.reward_func = reward_func
@@ -71,13 +74,12 @@ class LinearLongitudinalELVRocket(gym.Env):
         self.model = ELVRocket(
             initial_state,
             number_time_steps=number_time_steps,
-            selected_state_output=None,
+            selected_state_output=self.output_space,
             t0=0,
             dt=self.dt,
         )
         self.indices_tracking_states = [
-            self.state_space.index(self.tracking_states[i])
-            for i in range(len(self.tracking_states))
+            self.model.selected_states.index(name) for name in self.tracking_states
         ]
 
         self.ref_signal = reference_signal
@@ -91,7 +93,7 @@ class LinearLongitudinalELVRocket(gym.Env):
         self.observation_space = spaces.Box(
             low=-np.inf,
             high=np.inf,
-            shape=(len(self.state_space),),
+            shape=(len(self.output_space),),
             dtype=np.float32,
         )
 
@@ -114,8 +116,7 @@ class LinearLongitudinalELVRocket(gym.Env):
         Returns:
             reward (float): Control performance evaluation.
         """
-        ts_safe = int(np.clip(ts, 0, ref_signal.shape[1] - 1))
-        return -float(np.abs(state[0] - ref_signal[:, ts_safe]).item())
+        return tracking_reward(state, ref_signal, ts)
 
     def step(self, action: np.ndarray):
         """Execute a simulation step.
@@ -126,7 +127,8 @@ class LinearLongitudinalELVRocket(gym.Env):
         Returns:
             next_state (np.ndarray): Next state of the control object.
             reward (np.ndarray): Evaluation of control algorithm actions.
-            done (bool): Simulation status, whether completed or not.
+            terminated (bool): False for a fixed simulation horizon.
+            truncated (bool): Whether the time horizon was reached.
             logging (any): Additional information (not used).
         """
         # Clamp action to limits (radians)
@@ -135,14 +137,20 @@ class LinearLongitudinalELVRocket(gym.Env):
         self.current_step += 1
         next_state = self.model.run_step(action)
         reward = self.reward_func(
-            next_state[self.indices_tracking_states],
+            np.asarray(self.model.xt).reshape(-1, 1)[self.indices_tracking_states],
             self.reference_signal,
             self.current_step,
         )
         self.done = self.current_step >= self.number_time_steps - 1
         info = self._get_info()
 
-        return next_state.reshape(-1), reward, self.done, False, info
+        return (
+            np.asarray(next_state, dtype=np.float32).reshape(-1),
+            reward,
+            False,
+            self.done,
+            info,
+        )
 
     def reset(self, seed=None, options=None):
         """Reset simulation environment to initial conditions.
@@ -159,7 +167,7 @@ class LinearLongitudinalELVRocket(gym.Env):
         self.model = ELVRocket(
             self.initial_state,
             number_time_steps=self.number_time_steps,
-            selected_state_output=None,
+            selected_state_output=self.output_space,
             t0=0,
             dt=self.dt,
         )

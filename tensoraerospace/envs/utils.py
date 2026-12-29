@@ -12,6 +12,24 @@ import numpy as np
 from gymnasium.spaces import Box
 
 
+def tracking_reward(state: np.ndarray, ref_signal: np.ndarray, ts: int) -> float:
+    """Return negative mean absolute error in tracking order.
+
+    A single reference commands the first tracked channel. Multiple references
+    must match the tracked channels one-to-one.
+    """
+    tracked = np.asarray(state).reshape(-1)
+    reference = np.asarray(ref_signal)
+    if reference.ndim == 1:
+        reference = reference.reshape(1, -1)
+    if reference.ndim != 2 or not reference.shape[1] or not tracked.size:
+        raise ValueError("Expected tracked states and a nonempty reference signal")
+    if reference.shape[0] not in (1, tracked.size):
+        raise ValueError("Expected one reference or one per tracked state")
+    index = int(np.clip(ts, 0, reference.shape[1] - 1))
+    return -float(np.mean(np.abs(tracked[: reference.shape[0]] - reference[:, index])))
+
+
 class ActionNormalizer(gym.ActionWrapper):
     """Rescale and relocate the actions.
 

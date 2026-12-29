@@ -1,7 +1,10 @@
+from types import SimpleNamespace
+
 import gymnasium as gym
 import numpy as np
+import pytest
 
-from tensoraerospace.envs.unity_env import unity_discrete_env
+from tensoraerospace.envs.unity_env import UnityPlaneEnv, unity_discrete_env
 
 
 class _DummyUnityEnv(gym.Env):
@@ -51,3 +54,41 @@ def test_unity_discrete_env_close_passthrough():
     env = unity_discrete_env(base)
     env.close()
     assert base._closed is True
+
+
+@pytest.mark.parametrize(
+    "done, interrupted, expected",
+    [
+        (False, None, (False, False)),
+        (True, False, (True, False)),
+        (True, True, (False, True)),
+    ],
+)
+def test_unity_plane_gymnasium_bridge(
+    monkeypatch, tmp_path, done, interrupted, expected
+):
+    observation = np.zeros(7, dtype=np.float32)
+    space = SimpleNamespace(
+        low=observation - 1, high=observation + 1, dtype=observation.dtype
+    )
+    terminal_step = (
+        SimpleNamespace(interrupted=np.array([interrupted])) if done else object()
+    )
+    bridge = SimpleNamespace(
+        observation_space=space,
+        action_space=space,
+        reset=lambda: observation,
+        step=lambda action: (action, np.float32(0.5), done, {"step": terminal_step}),
+    )
+    monkeypatch.setattr(
+        "tensoraerospace.envs.unity_env.get_plane_env", lambda **kwargs: bridge
+    )
+    env = UnityPlaneEnv(log_dir=str(tmp_path))
+    assert env.get_init_args()["env_path"] is None
+    assert env.observation_space.contains(env.reset(seed=10)[0])
+    action = env.action_space.sample()
+    obs, reward, terminated, truncated, info = env.step(action)
+    np.testing.assert_array_equal(obs, action)
+    assert reward == 0.5
+    assert (terminated, truncated) == expected
+    assert info["step"] is terminal_step

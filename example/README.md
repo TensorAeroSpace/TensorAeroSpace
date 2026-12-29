@@ -129,8 +129,8 @@ Online incremental ADP variants — fast adaptation, single-pass learning:
 | **IHDP** | `example_ihdp_linear_f16.ipynb`, `example_ihdp_nonlinear_f16.ipynb`, `example_ihdp_nonlinear_b747.ipynb`, `example_ihdp_nonlinear_b737.ipynb`, `example_ihdp_nonlinear_b737_turn.ipynb`, `example_ihdp_quadrotor.ipynb`, `example_ihdp_beautiful_demo.ipynb` |
 | **IM-GDHP** | `example_im_gdhp_nonlinear_f16.ipynb` |
 | **ET-DHP** | `example_etdhp_nonlinear_f16.ipynb`, `example_etdhp_b747_engine_failure.ipynb`, `example_etdhp_damage_f16.{ipynb,py}`, `example_etdhp_quadrotor_damage.ipynb` |
-| **iADP** | `example_iadp_nonlinear_f16.ipynb`, `example_iadp_damage_f16.py` |
-| **AA-INDI** | `example_aaindi_nonlinear_f16.ipynb` |
+| **iADP** | `example_iadp_paper.ipynb`, `example_iadp_damage_f16.py` |
+| **AA-INDI** | `example_aaindi_sensor_actuator_faults.ipynb` |
 | **AIDI** | `example_aidi_damage_f16.ipynb` |
 
 ---

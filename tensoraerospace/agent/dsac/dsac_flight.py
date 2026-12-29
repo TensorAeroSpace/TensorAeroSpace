@@ -22,6 +22,7 @@ import torch
 from torch.optim import Adam
 from tqdm import tqdm
 
+from .._transitions import transition_observation, vector_replay_targets
 from ..base import (
     BaseRLModel,
     TheEnvironmentDoesNotMatch,
@@ -607,7 +608,10 @@ class DSAC(BaseRLModel):
                 else:
                     action = self.select_action(state)
 
-                if len(self.memory) >= max(self.batch_size, self.learning_starts):
+                if (
+                    self.total_env_steps >= self.learning_starts
+                    and len(self.memory) >= self.batch_size
+                ):
                     for _ in range(int(self.updates_per_step)):
                         # Stash cumulative env step so update_parameters labels
                         # its scalars with env_step, not the gradient counter.
@@ -619,13 +623,8 @@ class DSAC(BaseRLModel):
 
                 state_snapshot = np.array(state, copy=True)
                 next_state, reward, terminated, truncated, info = self.env.step(action)
-                final_state = info.get("final_observation")
-                if final_state is None:
-                    final_state = info.get("terminal_observation")
-                replay_next = (
-                    final_state
-                    if (terminated or truncated) and final_state is not None
-                    else next_state
+                replay_next = transition_observation(
+                    next_state, terminated or truncated, info
                 )
                 done_env = bool(terminated or truncated)
                 done_bootstrap = float(bool(terminated))
@@ -685,32 +684,7 @@ class DSAC(BaseRLModel):
             schema.TRAIN_REPLAY_SIZE, len(self.memory), env_step=self.total_env_steps
         )
 
-    @staticmethod
-    def _vector_replay_targets(next_obs, terminated, truncated, info, auto_reset):
-        """Recover final observations when a vector env resets in step()."""
-        next_states = next_obs.detach().cpu().numpy().copy()
-        terminals = terminated.detach().cpu().numpy().reshape(-1).astype(bool)
-        done = terminals | truncated.detach().cpu().numpy().reshape(-1).astype(bool)
-        if not auto_reset:
-            return next_states, terminals.astype(np.float32)
-
-        # Older custom envs do not expose final observations. Keep their
-        # conservative terminal mask instead of bootstrapping across episodes.
-        masks = done.astype(np.float32)
-        final = info.get("final_observation")
-        if final is None:
-            return next_states, masks
-        valid = info.get("_final_observation", done)
-        if torch.is_tensor(final):
-            final = final.detach().cpu().numpy()
-        if torch.is_tensor(valid):
-            valid = valid.detach().cpu().numpy()
-        valid = np.asarray(valid, dtype=bool).reshape(-1)
-        for i in np.flatnonzero(done & valid):
-            if final[i] is not None:
-                next_states[i] = final[i]
-                masks[i] = float(terminals[i])
-        return next_states, masks
+    _vector_replay_targets = staticmethod(vector_replay_targets)
 
     def train_vector(
         self,
@@ -821,7 +795,8 @@ class DSAC(BaseRLModel):
                 )
 
             if (
-                len(self.memory) >= max(self.batch_size, self.learning_starts)
+                self.total_env_steps >= self.learning_starts
+                and len(self.memory) >= self.batch_size
                 and step >= warmup_steps
             ):
                 for _ in range(int(self.updates_per_step)):

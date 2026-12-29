@@ -40,6 +40,11 @@ class DamageManager:
         self._injected: list[DamageEvent] = []
         self._applied_profile: set[int] = set()
 
+    @property
+    def nominal_parameters(self):
+        """Return a copy of the pre-event aircraft parameters."""
+        return copy(self._baseline)
+
     def reset(self, *, seed: Optional[int] = None) -> None:
         """Clear all damage and re-apply baseline params.
 

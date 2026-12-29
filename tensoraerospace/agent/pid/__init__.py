@@ -106,6 +106,10 @@ class PID(BaseRLModel):
         rate_limit: float | None = None,
     ) -> None:
         """Initialize PID controller parameters."""
+        if not np.isfinite([kp, ki, kd]).all():
+            raise ValueError("PID gains must be finite")
+        if dt is None or not np.isfinite(dt) or dt <= 0:
+            raise ValueError("dt must be finite and positive")
         self.kp = kp
         self.ki = ki
         self.kd = kd
@@ -124,14 +128,8 @@ class PID(BaseRLModel):
             ):
                 raise ValueError("output_limits must contain finite low < high")
             output_limits = (float(bounds[0]), float(bounds[1]))
-        if rate_limit is not None and (
-            not np.isfinite(rate_limit)
-            or rate_limit <= 0
-            or dt is None
-            or not np.isfinite(dt)
-            or dt <= 0
-        ):
-            raise ValueError("rate_limit and dt must be finite and positive")
+        if rate_limit is not None and (not np.isfinite(rate_limit) or rate_limit <= 0):
+            raise ValueError("rate_limit must be finite and positive")
         self.output_limits = output_limits
         self.rate_limit = rate_limit
         self.prev_output = 0.0
@@ -170,28 +168,28 @@ class PID(BaseRLModel):
         # - derivative on measurement (prevents derivative kick on setpoint steps)
         # - simple anti-windup via conditional integration when output saturates
 
+        if not np.isfinite([setpoint, measurement]).all():
+            raise ValueError("setpoint and measurement must be finite")
+        if measurement_rate is not None and not np.isfinite(measurement_rate):
+            raise ValueError("measurement_rate must be finite")
+        if applied_output is not None and not np.isfinite(applied_output):
+            raise ValueError("applied_output must be finite")
         error = float(setpoint) - float(measurement)
-        dt = float(self.dt) if self.dt is not None else 0.0
-
-        # Derivative term (on measurement)
-        if dt > 0:
-            if measurement_rate is not None and not np.isfinite(measurement_rate):
-                raise ValueError("measurement_rate must be finite")
-            derivative = (
-                -(float(measurement) - float(self.prev_measurement)) / dt
-                if measurement_rate is None
-                else -float(measurement_rate)
-            )
-            integral_candidate = float(self.integral) + error * dt
-        else:
-            derivative = 0.0
-            integral_candidate = float(self.integral)
+        dt = float(self.dt)
+        derivative = (
+            -(float(measurement) - float(self.prev_measurement)) / dt
+            if measurement_rate is None
+            else -float(measurement_rate)
+        )
+        integral_candidate = float(self.integral) + error * dt
 
         output_unsat = (
             float(self.kp) * error
             + float(self.ki) * integral_candidate
             + float(self.kd) * derivative
         )
+        if not np.isfinite([error, integral_candidate, output_unsat]).all():
+            raise ValueError("Non-finite PID update")
         output = output_unsat
 
         self._limited = False
@@ -232,8 +230,6 @@ class PID(BaseRLModel):
             previous = (
                 self.prev_output if applied_output is None else float(applied_output)
             )
-            if not np.isfinite(previous):
-                raise ValueError("applied_output must be finite")
             limited = float(
                 np.clip(
                     output,

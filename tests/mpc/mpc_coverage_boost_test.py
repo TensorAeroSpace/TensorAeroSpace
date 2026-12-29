@@ -10,11 +10,7 @@ cost computation paths, and various edge cases.
 
 from __future__ import annotations
 
-import json
-import os
 import tempfile
-from pathlib import Path
-from typing import Any, Callable, Literal, Optional, Sequence, Union, cast
 
 import numpy as np
 import pytest
@@ -25,7 +21,6 @@ from tensoraerospace.agent.mpc.mpc import (
     MPC,
     MPCAgent,
     MPCConstraints,
-    MPCSolveResult,
     MPCStandardScaler,
     MPCStepResponseExtraCostConfig,
     MPCTrackingExtraCostConfig,
@@ -81,7 +76,6 @@ class _SimpleEnv:
 
     def step(self, action):
         a = np.asarray(action, dtype=np.float32).reshape(-1)
-        state_dim = self._x.shape[0]
         act_dim = a.shape[0]
         # Simple dynamics: shift first act_dim components, decay rest
         self._x[:act_dim] = 0.95 * self._x[:act_dim] + a
@@ -572,6 +566,7 @@ def test_mpc_with_extra_cost_fn():
     )
     res = mpc.solve(x0=np.array([1.0, 0.0]), x_ref=np.zeros((4, 2)))
     assert len(calls) > 0
+    assert np.isfinite(res.final_cost)
 
 
 def test_mpc_cost_with_S_diag_and_u_prev():
@@ -1213,3 +1208,20 @@ def test_tracking_extra_cost_empty_u():
     fn = agent._make_tracking_extra_cost(cfg)
     cost = fn(torch.zeros((2, 4)), torch.zeros((0, 1)), None)
     assert cost.item() == 0.0
+
+
+def test_data_collection_copies_shared_observations_before_autoreset():
+    agent, env = _make_mpc_agent(state_dim=1)
+    shared = np.array([1.0], dtype=np.float32)
+    env.reset = lambda: (shared, {})
+
+    def advance(action):
+        shared[:] = -50.0
+        return shared, 0.0, False, True, {"final_observation": np.array([2.0])}
+
+    env.step = advance
+    agent.collect_data(num_episodes=1, max_steps=3, exploration="random")
+    state, _, _, following, terminal = agent.memory.buffer[0]
+    np.testing.assert_array_equal(state, [1.0])
+    np.testing.assert_array_equal(following, [2.0])
+    assert not terminal

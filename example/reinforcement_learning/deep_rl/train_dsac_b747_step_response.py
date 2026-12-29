@@ -329,10 +329,10 @@ def main() -> None:
             agent.writer.close()
         except Exception:
             pass
-        from torch.utils.tensorboard import SummaryWriter
+        from tensoraerospace.agent.metrics import create_metric_writer
 
         agent.log_dir = log_dir
-        agent.writer = SummaryWriter(log_dir=str(log_dir))
+        agent.writer = create_metric_writer(tb_log_dir=log_dir, algo="dsac")
 
     # --------------------------
     # Training curriculum

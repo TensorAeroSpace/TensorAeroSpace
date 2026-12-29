@@ -32,6 +32,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
 
+from .._transitions import transition_observation
 from ..base import (
     BaseRLModel,
     TheEnvironmentDoesNotMatch,
@@ -1027,12 +1028,7 @@ class DDPG:
                     # Time limits end the episode but still allow bootstrapping.
                     # Store raw observations and the actual final state when
                     # a wrapper has already reset the environment.
-                    final_state = info.get("final_observation")
-                    if final_state is None:
-                        final_state = info.get("terminal_observation")
-                    replay_next = (
-                        final_state if done and final_state is not None else next_state
-                    )
+                    replay_next = transition_observation(next_state, done, info)
                     self.replay_buffer.push(
                         state_snapshot,
                         action,
@@ -1042,8 +1038,8 @@ class DDPG:
                     )
                     # Warmup: collect transitions without updates
                     if (
-                        self.frame_idx > warmup_frames
-                        and len(self.replay_buffer) > batch_size
+                        self.frame_idx >= warmup_frames
+                        and len(self.replay_buffer) >= batch_size
                     ):
                         for _ in range(max(1, int(updates_per_step))):
                             if target_value_clip is None:

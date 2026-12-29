@@ -63,6 +63,10 @@ class NonlinearB737(NonlinearAircraftAnalysis, ModelBase):
             raise ValueError(
                 f"x0 must have 12 elements (see initial.py); got {x0_arr.size}"
             )
+        if not np.isfinite(x0_arr).all() or not np.isfinite(t0):
+            raise ValueError("Initial state and time must be finite")
+        if not np.isfinite(dt) or dt <= 0:
+            raise ValueError("dt must be finite and positive")
         super().__init__(x0_arr, selected_state_output, t0, dt)
         self.action_space_length = len(_CONTROL_LIST)
         self.param: B737Parameters = default_parameters(config)
@@ -136,6 +140,8 @@ class NonlinearB737(NonlinearAircraftAnalysis, ModelBase):
         transition and return selected states as a column vector.
         """
         u_arr = np.asarray(u, dtype=np.float64).reshape(-1)
+        if not np.isfinite(u_arr).all():
+            raise ValueError("Control commands must be finite")
         if u_arr.size != self.action_space_length:
             raise ValueError(
                 f"control vector size mismatch: got {u_arr.size}, "

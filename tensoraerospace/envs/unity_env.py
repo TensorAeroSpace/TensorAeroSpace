@@ -5,7 +5,7 @@ compatible with common RL algorithms and Gymnasium-style APIs.
 """
 
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import gymnasium as gym
 import numpy as np
@@ -36,7 +36,7 @@ def get_plane_env(
     from mlagents_envs.environment import UnityEnvironment
     from mlagents_envs.envs.unity_gym_env import UnityToGymWrapper
 
-    resolved_path = "" if env_path in (None, "") else str(env_path)
+    resolved_path = None if env_path in (None, "") else str(env_path)
     log_dir_path = Path(log_dir)
     log_dir_path.mkdir(parents=True, exist_ok=True)
     unity_args = additional_args or ["-logfile", str(log_dir_path / "unity.log")]
@@ -49,8 +49,69 @@ def get_plane_env(
         additional_args=unity_args,
     )
 
-    env = UnityToGymWrapper(unity_env, uint8_visual=True)
-    return env
+    try:
+        return UnityToGymWrapper(unity_env, uint8_visual=True)
+    except Exception:
+        unity_env.close()
+        raise
+
+
+def _gymnasium_space(space):
+    """Convert the single observation and action spaces returned by ML-Agents."""
+    if hasattr(space, "nvec"):
+        return gym.spaces.MultiDiscrete(space.nvec)
+    if hasattr(space, "n"):
+        return Discrete(space.n)
+    return gym.spaces.Box(low=space.low, high=space.high, dtype=space.dtype)
+
+
+class UnityPlaneEnv(gym.Env):
+    """Use the ML-Agents Gym bridge with Gymnasium agents and checkpoints."""
+
+    def __init__(
+        self,
+        env_path: Optional[str] = None,
+        server: bool = False,
+        worker: int = 0,
+        log_dir: str = "./logs",
+        additional_args: Optional[list[str]] = None,
+    ):
+        """Connect to a running Editor or launch the supplied Unity build."""
+        super().__init__()
+        self._config: dict[str, Any] = {
+            "env_path": str(env_path) if env_path else None,
+            "server": server,
+            "worker": worker,
+            "log_dir": str(log_dir),
+            "additional_args": additional_args,
+        }
+        self.env = get_plane_env(**self._config)
+        self.action_space = _gymnasium_space(self.env.action_space)
+        self.observation_space = _gymnasium_space(self.env.observation_space)
+
+    def get_init_args(self):
+        """Save connection settings without serializing an active Unity session."""
+        return self._config.copy()
+
+    def reset(self, *, seed=None, options=None):
+        """Seed Gymnasium locally and reset the ML-Agents episode."""
+        super().reset(seed=seed)
+        return self.env.reset(), {}
+
+    def step(self, action):
+        """Preserve the distinction between an interrupted and a terminal episode."""
+        obs, reward, done, info = self.env.step(action)
+        interrupted = getattr(info.get("step"), "interrupted", None)
+        truncated = bool(done and interrupted is not None and interrupted[0])
+        return obs, float(reward), bool(done and not truncated), truncated, info
+
+    def render(self):
+        """Return the most recent image from the Unity bridge."""
+        return self.env.render()
+
+    def close(self):
+        """Close the ML-Agents connection."""
+        self.env.close()
 
 
 class unity_discrete_env(gym.Wrapper):

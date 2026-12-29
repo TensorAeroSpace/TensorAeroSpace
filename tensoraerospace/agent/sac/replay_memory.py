@@ -31,7 +31,9 @@ class ReplayMemory:
             capacity: Maximum number of transitions.
             seed: Random seed for sampling.
         """
-        random.seed(seed)
+        if capacity <= 0:
+            raise ValueError("Replay capacity must be positive")
+        self._rng = random.Random(seed)
         self.capacity = capacity
         self.buffer: List[Tuple] = []
         self.position: int = 0
@@ -80,7 +82,7 @@ class ReplayMemory:
             ``(state, action, reward, next_state, done)`` batch.
 
         """
-        batch = random.sample(self.buffer, batch_size)
+        batch = self._rng.sample(self.buffer, batch_size)
         state, action, reward, next_state, done = map(np.stack, zip(*batch))
         return state, action, reward, next_state, done
 

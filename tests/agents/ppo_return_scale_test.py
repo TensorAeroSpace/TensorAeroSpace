@@ -184,3 +184,14 @@ def test_custom_vector_checkpoint_accepts_supplied_env(make_agent, tmp_path):
         assert restored.env is env
     finally:
         restored.close()
+
+
+@pytest.mark.parametrize("key", ["final_obs", "terminal_observation"])
+def test_timeout_respects_alternate_final_observation_masks(make_agent, key):
+    agent = make_agent(EndingEnv())
+    agent._rollout_value = lambda x: x
+    info = {key: np.array([[4.0], [8.0]], np.float32), "_" + key: [True, False]}
+    result = agent._timeout_bootstrap(
+        np.zeros((2, 1)), [False, False], [True, True], info, vector=True
+    )
+    torch.testing.assert_close(result, torch.tensor([[2.0], [0.0]]))

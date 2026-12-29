@@ -20,7 +20,10 @@ from scipy.optimize import minimize
 
 from tensoraerospace.agent.pid import PID
 
-from . import example_iadp_small_fault_f16 as baseline
+if __package__:
+    from . import example_iadp_small_fault_f16 as baseline
+else:  # Running the file directly from the examples directory.
+    import example_iadp_small_fault_f16 as baseline
 
 # Healthy-only bounded fit; reproduce with --retune-pid (see validation report).
 DEFAULT_PID_GAINS = (-183.55882312255446, -499.9999999999999, -0.0013077268644681695)

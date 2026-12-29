@@ -23,6 +23,7 @@ from torch import nn, optim
 
 from tensoraerospace.optimization.agent import OptimizableAgent
 
+from .._transitions import transition_observation
 from .incremental_model import IncrementalModelRLS
 from .networks import GDHPActor, GDHPCritic
 
@@ -240,6 +241,18 @@ class IMGDHPAgent(OptimizableAgent):
             raise ValueError("optimizer must be sgd or adam")
         if not 0 <= self.cfg.target_update_tau <= 1:
             raise ValueError("target_update_tau must be in [0,1]")
+
+        self._validate_action_config()
+
+    def _validate_action_config(self):
+        """Check the policy limits and exploration scale in action units."""
+        if not np.isfinite(self.cfg.u_max) or self.cfg.u_max <= 0:
+            raise ValueError("u_max must be finite and positive")
+        if (
+            not np.isfinite(self.cfg.exploration_noise_std)
+            or self.cfg.exploration_noise_std < 0
+        ):
+            raise ValueError("exploration_noise_std must be finite and nonnegative")
 
     def _validate_learning_rates(self):
         """Check finite learning-rate schedules and positive network weight limits."""
@@ -579,6 +592,7 @@ class IMGDHPAgent(OptimizableAgent):
             while not (done or truncated):
                 action = self.predict(obs, reference_signal, step)
                 obs_next, reward, done, truncated, _info = env.step(action)
+                obs_next = transition_observation(obs_next, done or truncated, _info)
                 last_metrics = self.learn(obs_next, reference_signal, step)
                 ep_return += float(reward)
                 obs = obs_next

@@ -93,8 +93,12 @@ def test_local_transition_uses_the_nonlinear_model_and_measured_integrals():
     )
     env = demo.make_env(cfg, fault=False)
     obs = env.initial_state.copy()
-    obs[1] = demo.SPEED * np.sin(np.deg2rad(x[0]))
-    obs[:3] *= demo.SPEED / np.linalg.norm(obs[:3])
+    # Trim has zero lateral velocity. Rotate the velocity vector while
+    # preserving both its norm and the initial angle of attack.
+    beta = np.deg2rad(x[0])
+    obs[[0, 2]] *= np.cos(beta)
+    obs[1] = demo.SPEED * np.sin(beta)
+    np.testing.assert_allclose(demo.lateral_state(obs, [0.0, 0.0])[0], x[0], atol=1e-12)
     obs[[3, 5]] = np.deg2rad(x[1:3])
     env.initial_state = obs
     env.reset()

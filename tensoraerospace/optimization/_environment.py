@@ -386,7 +386,12 @@ class PhysicalEnvironment:
         """
         full_state = np.asarray(self.model.current_state).reshape(-1).copy()
         rows = [self.model.list_state.index(n) for n in self.names]
-        parameters = copy.deepcopy(self.model.param)
+        # A t=0 event may already have changed mass, inertia and geometry
+        # in the live parameters before reset returns.
+        manager = getattr(self.env, "damage_manager", None)
+        parameters = copy.deepcopy(
+            self.model.param if manager is None else manager.nominal_parameters
+        )
         if hasattr(parameters, "damage_state"):
             parameters.damage_state = None
         if hasattr(parameters, "damage_geometry"):

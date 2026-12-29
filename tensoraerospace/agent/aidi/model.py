@@ -214,6 +214,8 @@ class AIDIAgent(OptimizableAgent):
         self._omega_dot_prev: np.ndarray | None = None
         self._last_u_cmd = np.zeros(self.n_control, dtype=np.float64)
         self._last_nu_des = np.zeros(self.n_state, dtype=np.float64)
+        self._last_omega_des = np.zeros(self.n_state, dtype=np.float64)
+        self._control_effect = np.zeros(self.n_state, dtype=np.float64)
         self._alpha_prev: float | None = None
         self._last_G_nominal: np.ndarray | None = None
         self._step: int = 0
@@ -230,6 +232,10 @@ class AIDIAgent(OptimizableAgent):
                 f"AIDI needs: {REQUIRED_OBS_KEYS}"
             )
 
+        for name in (*REQUIRED_OBS_KEYS[1:], "n_z"):
+            if name in obs and not np.isfinite(float(obs[name])):
+                raise ValueError(f"{name} must be finite")
+
     def _action_vector(self, action) -> np.ndarray:
         """Validate and flatten applied controls to one finite value per actuator."""
         value = np.asarray(action, dtype=np.float64).reshape(-1)
@@ -245,6 +251,10 @@ class AIDIAgent(OptimizableAgent):
                 f"references is missing required keys {missing}. "
                 f"AIDI needs: {REQUIRED_REF_KEYS}"
             )
+
+        for name in REQUIRED_REF_KEYS:
+            if not np.isfinite(float(refs[name])):
+                raise ValueError(f"{name} must be finite")
 
     def _resolve_n_z(self, obs: dict, q: float) -> float:
         """Use measured normal load factor or reconstruct it from flight kinematics."""
@@ -303,6 +313,8 @@ class AIDIAgent(OptimizableAgent):
         self._omega_dot_prev = None
         self._last_u_cmd = initial.copy()
         self._last_nu_des = np.zeros(self.n_state, dtype=np.float64)
+        self._last_omega_des = np.zeros(self.n_state, dtype=np.float64)
+        self._control_effect = np.zeros(self.n_state, dtype=np.float64)
         self._alpha_prev = None
         self._last_G_nominal = None
         self.deriv.reset()
@@ -350,34 +362,39 @@ class AIDIAgent(OptimizableAgent):
         hedge = self.pch.update(
             nu_des_prev=self._last_nu_des,
             omega_dot_meas=omega_dot_meas,
+            control_effect=self._control_effect,
         )
 
         # Outer loop — desired rates (p_des, q_des, r_des).
-        q = float(omega[1])
-        n_z = self._resolve_n_z(observation, q)
-        q_des = self.cstar.step(
-            c_star_cmd=float(references["C_star"]),
-            n_z=n_z,
-            q=q,
-            V=float(observation["V"]),
-            hedge=float(hedge[1]),
-        )
-        p_des = self.roll_ref.step(
-            phi_cmd=float(references["phi_cmd"]),
-            phi=float(observation["phi"]),
-            hedge=float(hedge[0]),
-        )
-        r_des = self.sideslip.step(
-            beta_cmd=float(references["beta_cmd"]),
-            beta=float(observation["beta"]),
-            hedge=float(hedge[2]),
-        )
+        # Hold the last reference rate and its integrator only on axes with
+        # a persistent tracking gap. The inner feedback loop remains active.
+        omega_des = self._last_omega_des.copy()
+        if not self.pch.is_frozen[0]:
+            omega_des[0] = self.roll_ref.step(
+                phi_cmd=float(references["phi_cmd"]),
+                phi=float(observation["phi"]),
+                hedge=float(hedge[0]),
+            )
+        if not self.pch.is_frozen[1]:
+            q = float(omega[1])
+            omega_des[1] = self.cstar.step(
+                c_star_cmd=float(references["C_star"]),
+                n_z=self._resolve_n_z(observation, q),
+                q=q,
+                V=float(observation["V"]),
+                hedge=float(hedge[1]),
+            )
+        if not self.pch.is_frozen[2]:
+            omega_des[2] = self.sideslip.step(
+                beta_cmd=float(references["beta_cmd"]),
+                beta=float(observation["beta"]),
+                hedge=float(hedge[2]),
+            )
         # Speed PID is exposed but discarded here — auto-throttle slot.
         _ = self.speed.step(
             V_cmd=float(references["V_cmd"]),
             V=float(observation["V"]),
         )
-        omega_des = np.array([p_des, q_des, r_des], dtype=np.float64)
         return self._command_from_rates(observation, omega_des)
 
     def predict_rates(self, observation: dict, desired_rates: np.ndarray) -> np.ndarray:
@@ -436,6 +453,7 @@ class AIDIAgent(OptimizableAgent):
         # Bookkeeping for `learn` and next tick.
         self._last_u_cmd = u_cmd.copy()
         self._last_nu_des = nu_des.copy()
+        self._last_omega_des = omega_des.copy()
         self._alpha_prev = float(observation["alpha"])
         self._last_G_nominal = G_nominal.copy()
         self._pending_transition = True
@@ -477,6 +495,12 @@ class AIDIAgent(OptimizableAgent):
         omega_dot_next = self.deriv.step(omega)
         self._omega_dot_cached = omega_dot_next.copy()
 
+        # Project actual surface motion onto rate axes using the effectiveness
+        # estimate that was available when the command was issued.
+        if self._last_G_nominal is not None:
+            self._control_effect = (self.rls.theta * self._last_G_nominal) @ (
+                applied - self._u_prev
+            )
         residuals = np.zeros(self.n_state, dtype=np.float64)
         filtered = self._u_filtered + self.deriv._alpha * (applied - self._u_filtered)
         if (
@@ -587,6 +611,8 @@ class AIDIAgent(OptimizableAgent):
             has_omega_dot_prev=np.asarray(self._omega_dot_prev is not None),
             last_u_cmd=self._last_u_cmd,
             last_nu_des=self._last_nu_des,
+            last_omega_des=self._last_omega_des,
+            control_effect=self._control_effect,
             alpha_prev=np.asarray(
                 self._alpha_prev if self._alpha_prev is not None else 0.0
             ),
@@ -658,6 +684,10 @@ class AIDIAgent(OptimizableAgent):
             )
             agent._last_u_cmd = npz["last_u_cmd"]
             agent._last_nu_des = npz["last_nu_des"]
+            if "last_omega_des" in npz:
+                agent._last_omega_des = npz["last_omega_des"]
+            if "control_effect" in npz:
+                agent._control_effect = npz["control_effect"]
             agent._alpha_prev = (
                 float(npz["alpha_prev"]) if bool(npz["has_alpha_prev"]) else None
             )

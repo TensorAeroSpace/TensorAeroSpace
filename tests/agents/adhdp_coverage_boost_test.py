@@ -487,8 +487,8 @@ class TestMaybeRandomize:
         )
         orig_ref = env.reference_signal.copy()
         agent._maybe_randomize_env_for_episode()
-        # reference may have been modified
-        assert env.reference_signal is not None
+        assert env.reference_signal.shape == orig_ref.shape
+        assert np.isfinite(env.reference_signal).all()
 
     def test_no_randomize_when_zero(self):
         env = _EnvWithRef()
@@ -916,3 +916,26 @@ class TestADHDPSaveLoad:
         filtered = ADHDP._filter_kwargs_for_init(_Dummy, {"a": 10, "b": 20, "c": 30})
         assert "c" not in filtered
         assert filtered["a"] == 10
+
+
+@pytest.mark.parametrize("updates", [1, 3])
+def test_pid_integrates_once_per_physical_step(updates):
+    env = _TinyEnv(max_steps=1)
+    initial, _ = env.reset()
+    agent = ADHDP(
+        env=env,
+        device="cpu",
+        policy_mode="residual",
+        baseline_type="pid",
+        baseline_ki=0.01,
+        baseline_kp=0.1,
+        baseline_kd=0.0,
+        actor_updates_per_step=updates,
+    )
+    try:
+        agent.train(num_episodes=1)
+        expected = (initial[4] - initial[2]) * env.max_pitch_rad * env.dt
+        assert agent._pid_i == pytest.approx(expected)
+        assert agent._pid_prev_meas == pytest.approx(initial[2] * env.max_pitch_rad)
+    finally:
+        agent.writer.close()

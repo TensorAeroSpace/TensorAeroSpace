@@ -44,10 +44,10 @@ class ReplayBuffer:
         done_bootstrap: float,
     ) -> None:
         tr = Transition(
-            obs=np.asarray(obs, dtype=np.float32),
-            act=np.asarray(act, dtype=np.float32),
+            obs=np.array(obs, dtype=np.float32, copy=True),
+            act=np.array(act, dtype=np.float32, copy=True),
             reward=float(reward),
-            next_obs=np.asarray(next_obs, dtype=np.float32),
+            next_obs=np.array(next_obs, dtype=np.float32, copy=True),
             done_bootstrap=float(done_bootstrap),
         )
         if len(self._buf) < self.capacity:

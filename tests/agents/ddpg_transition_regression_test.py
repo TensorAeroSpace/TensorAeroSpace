@@ -132,3 +132,14 @@ def test_noise_schedule_does_not_restart_at_episode_boundary():
     agent.ou_noise.get_action = calls
     agent.learn(max_frames=4, max_steps=5, batch_size=16, warmup_frames=10)
     assert [call.args[1] for call in calls.call_args_list] == [0, 1, 2, 3]
+
+
+def test_full_capacity_batch_starts_learning_immediately(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    agent = DDPG(BufferEnv(), 1e-3, 1e-3, replay_buffer_size=2, device="cpu")
+    try:
+        agent.learn(max_frames=6, max_steps=6, batch_size=2, warmup_frames=0)
+        assert agent.update_count == 5
+    finally:
+        if agent.writer is not None:
+            agent.writer.close()

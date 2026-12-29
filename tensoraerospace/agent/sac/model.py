@@ -187,6 +187,7 @@ class GaussianPolicy(nn.Module):
         if action_space is None:
             action_scale = torch.tensor(1.0)
             action_bias = torch.tensor(0.0)
+            action_low, action_high = torch.tensor(-1.0), torch.tensor(1.0)
         else:
             action_high = torch.as_tensor(
                 getattr(action_space, "high"), dtype=torch.float32
@@ -206,6 +207,9 @@ class GaussianPolicy(nn.Module):
             )
         self.register_buffer("action_scale", action_scale)
         self.register_buffer("action_bias", action_bias)
+        # Reconstructing bias ± scale can round one ULP outside the Box.
+        self.register_buffer("action_low", action_low, persistent=False)
+        self.register_buffer("action_high", action_high, persistent=False)
 
     def forward(self, state: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         """Compute mean and log standard deviation for a batch of states."""
@@ -216,12 +220,18 @@ class GaussianPolicy(nn.Module):
         log_std = torch.clamp(log_std, min=LOG_SIG_MIN, max=LOG_SIG_MAX)
         return mean, log_std
 
+    def _scale_action(self, latent: torch.Tensor) -> torch.Tensor:
+        """Squash the latent action and respect the exact actuator bounds."""
+        scale = cast(torch.Tensor, self.action_scale)
+        bias = cast(torch.Tensor, self.action_bias)
+        return (torch.tanh(latent) * scale + bias).clamp(
+            cast(torch.Tensor, self.action_low), cast(torch.Tensor, self.action_high)
+        )
+
     def deterministic(self, state: torch.Tensor) -> torch.Tensor:
         """Return the mean action without advancing any RNG state."""
         mean, _ = self.forward(state)
-        return torch.tanh(mean) * cast(torch.Tensor, self.action_scale) + cast(
-            torch.Tensor, self.action_bias
-        )
+        return self._scale_action(mean)
 
     def sample(
         self, state: torch.Tensor
@@ -235,10 +245,8 @@ class GaussianPolicy(nn.Module):
         std = log_std.exp()
         normal = Normal(mean, std)
         x_t = normal.rsample()  # для трюка репараметризации (mean + std * N(0,1))
-        y_t = torch.tanh(x_t)
         action_scale = cast(torch.Tensor, self.action_scale)
-        action_bias = cast(torch.Tensor, self.action_bias)
-        action = y_t * action_scale + action_bias
+        action = self._scale_action(x_t)
         log_prob = normal.log_prob(x_t)
         # Evaluate the tanh Jacobian from the pre-squash sample. Computing
         # 1 - tanh(x)**2 loses both precision and the entropy gradient near
@@ -246,8 +254,7 @@ class GaussianPolicy(nn.Module):
         log_jacobian = 2.0 * (math.log(2.0) - x_t - F.softplus(-2.0 * x_t))
         log_prob = log_prob - log_jacobian - torch.log(action_scale)
         log_prob = log_prob.sum(1, keepdim=True)
-        mean = torch.tanh(mean) * action_scale + action_bias
-        return action, log_prob, mean
+        return action, log_prob, self._scale_action(mean)
 
 
 class DeterministicPolicy(nn.Module):

@@ -95,3 +95,23 @@ def test_transition_metadata_survives_serialization():
 def test_empty_memory_has_clear_error():
     with pytest.raises(ValueError, match="memory"):
         narx.process_memory_narx([])
+
+
+@pytest.mark.parametrize(
+    "key", ["final_obs", "final_observation", "terminal_observation"]
+)
+def test_narx_timeout_uses_the_pre_reset_measurement(key):
+    env = ReusingEnv()
+    env.step = lambda action: (
+        np.array([-50.0]),
+        1.0,
+        False,
+        True,
+        {key: np.array([2.0])},
+    )
+    runner = narx.Runner(env, narx.Actor(1, 2), Mock())
+    memory = runner.run(1)
+    assert not memory[0].terminated
+    np.testing.assert_array_equal(memory[0][3], [2.0])
+    _, _, _, next_states, _, _ = narx.process_memory_narx(memory)
+    torch.testing.assert_close(next_states, torch.tensor([[2.0, 1.0]]))

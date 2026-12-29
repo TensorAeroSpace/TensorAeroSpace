@@ -17,6 +17,7 @@ import torch.nn as nn
 import torch.optim as optim
 from torch.distributions import Normal
 
+from .._transitions import transition_observation
 from ..metrics import MetricWriter, create_metric_writer, schema
 
 use_cuda = torch.cuda.is_available()
@@ -478,11 +479,7 @@ class GAIL:
                 if truncated and not terminated:
                     # Masks still cut GAE at the reset; only the timeout
                     # transition receives the final-state value correction.
-                    final_state = info.get("final_observation")
-                    if final_state is None:
-                        final_state = info.get("terminal_observation")
-                    if final_state is None:
-                        final_state = next_state
+                    final_state = transition_observation(next_state, done, info)
                     with torch.no_grad():
                         _, final_value = self.model(
                             torch.as_tensor(

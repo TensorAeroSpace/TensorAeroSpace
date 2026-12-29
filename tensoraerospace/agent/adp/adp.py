@@ -29,6 +29,7 @@ from __future__ import annotations
 import datetime
 import inspect
 import json
+from copy import copy
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Sequence, Tuple, Union, cast
 
@@ -38,6 +39,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.optim import Adam
 
+from .._transitions import transition_observation
 from ..base import (
     BaseRLModel,
     TheEnvironmentDoesNotMatch,
@@ -59,8 +61,8 @@ from .replay import ReplayBuffer
 
 def _as_flat_np(x: Any) -> np.ndarray:
     """Convert env observation to a flat float32 numpy array."""
-    arr = np.asarray(x, dtype=np.float32)
-    return arr.reshape(-1)
+    # Some environments reuse their observation buffer on every step.
+    return np.array(x, dtype=np.float32, copy=True).reshape(-1)
 
 
 class ADP(BaseRLModel):
@@ -623,7 +625,7 @@ class ADP(BaseRLModel):
             pass
 
     def _dhp_baseline_u_norm(
-        self, *, x: np.ndarray, theta_ref: float, q_ref: float
+        self, *, x: np.ndarray, theta_ref: float, q_ref: float, preview: bool = False
     ) -> float:
         """Compute baseline stabilizing action in env action units.
 
@@ -639,6 +641,10 @@ class ADP(BaseRLModel):
                     "PID baseline requested but PID instance is not initialized. "
                     "Set dhp_baseline_type='pid' and enable dhp_use_baseline or dhp_warmstart_actor_episodes>0."
                 )
+            if preview:
+                # The PID history consists of scalar attributes. Keep the same
+                # environment, but advance only a local copy for the TD target.
+                pid = copy(pid)
             pid_mode = str(getattr(self, "_dhp_pid_mode", "norm")).lower().strip()
             if pid_mode == "deg":
                 sp = float(np.rad2deg(theta_ref))
@@ -905,6 +911,7 @@ class ADP(BaseRLModel):
         u_prev: torch.Tensor,
         u_prev2: torch.Tensor,
         t_idx: int,
+        terminated: bool = False,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """Compute (lambda_target, g_u) for DHP at time t.
 
@@ -965,12 +972,15 @@ class ADP(BaseRLModel):
         # Derivative of U wrt u
         dU_du = 2.0 * w_u * u_t + 2.0 * w_du * du + 2.0 * w_jerk * ddu
 
-        # lambda at t+1 from critic (conditioned on R(t+1))
-        with torch.no_grad():
-            out_tp1 = self.critic(r_tp1.unsqueeze(0))
-            # DHP: critic returns lambda tensor; GDHP: returns (J, lambda)
-            lam_tp1 = out_tp1[1] if isinstance(out_tp1, tuple) else out_tp1
-            lam_tp1 = lam_tp1.squeeze(0)  # (r_dim,)
+        # There is no future costate at a true terminal state. Time limits
+        # still bootstrap from the final measurement.
+        if terminated:
+            lam_tp1 = torch.zeros_like(r_t)
+        else:
+            with torch.no_grad():
+                out_tp1 = self.critic(r_tp1.unsqueeze(0))
+                lam_tp1 = out_tp1[1] if isinstance(out_tp1, tuple) else out_tp1
+                lam_tp1 = lam_tp1.squeeze(0)
 
         # g_u = dU/du + gamma * B^T * lambda_{t+1}
         g_u = dU_du + self.gamma * (self._dhp_B.T @ lam_tp1).reshape_as(dU_du)
@@ -1356,6 +1366,7 @@ class ADP(BaseRLModel):
                         u_prev=u_prev_t,
                         u_prev2=u_prev2_t,
                         t_idx=idx_t,
+                        terminated=bool(terminated),
                     )
                     critic_loss_t = None
                     if do_critic:
@@ -1596,6 +1607,7 @@ class ADP(BaseRLModel):
                         u_prev=u_prev_t,
                         u_prev2=u_prev2_t,
                         t_idx=idx_t,
+                        terminated=bool(terminated),
                     )
 
                     # HDP portion (J target)
@@ -2183,97 +2195,53 @@ class ADP(BaseRLModel):
                     ddu0 = u_det - 2.0 * u_prev_t + u_prev2_t
                     dU_du = 2.0 * w_u * u_det + 2.0 * w_du * du0 + 2.0 * w_jerk * ddu0
 
-                    # Compute (R,A) gradients at t+1 from critic and actor Jacobian du_{t+1}/dR_{t+1}
-                    r_tp1_req = r_tp1.detach().clone()
-                    r_tp1_req.requires_grad_(True)
-
-                    # Baseline at t+1 (stop-grad)
-                    if self._dhp_use_baseline:
-                        x1_det = x_tp1.detach()
-                        if (
-                            getattr(self, "_dhp_baseline_type", "pd") == "pid"
-                            and getattr(self, "_dhp_pid", None) is not None
-                        ):
-                            pid_mode = (
-                                str(getattr(self, "_dhp_pid_mode", "norm"))
-                                .lower()
-                                .strip()
-                            )
-                            if pid_mode == "deg":
-                                sp = float(np.rad2deg(theta_ref1))
-                                meas = float(np.rad2deg(float(x1_det[3])))
-                                control_deg = float(
-                                    self._dhp_pid.select_action(sp, meas)
-                                )
-                                u_base1 = float(control_deg) / float(
-                                    self._env_max_stabilizer_angle_deg
-                                )
-                            else:
-                                if bool(
-                                    getattr(self, "_dhp_pid_use_normalized_theta", True)
-                                ):
-                                    sp = float(theta_ref1) / float(
-                                        self._env_max_pitch_rad
-                                    )
-                                    meas = float(x1_det[3]) / float(
-                                        self._env_max_pitch_rad
-                                    )
-                                else:
-                                    sp = float(theta_ref1)
-                                    meas = float(x1_det[3])
-                                u_base1 = float(self._dhp_pid.select_action(sp, meas))
-                            u_base1_t = torch.tensor(
-                                [u_base1], dtype=torch.float32, device=self.device
-                            )
-                            u_base1_t = torch.clamp(u_base1_t, -1.0, 1.0).detach()
-                        else:
-                            e_theta_n1 = (float(theta_ref1) - float(x1_det[3])) / float(
-                                self._env_max_pitch_rad
-                            )
-                            e_q_n1 = (float(q_ref1) - float(x1_det[2])) / float(
-                                self._env_max_pitch_rate_rad_s
-                            )
-                            u_base1 = float(self._dhp_baseline_kp) * float(
-                                e_theta_n1
-                            ) + float(self._dhp_baseline_kd) * float(e_q_n1)
-                            u_base1_t = torch.tensor(
-                                [u_base1], dtype=torch.float32, device=self.device
-                            )
-                            u_base1_t = torch.clamp(u_base1_t, -1.0, 1.0).detach()
+                    if terminated:
+                        j1_s = r_t.new_zeros(())
+                        lam_tilde_tp1 = torch.zeros_like(r_t)
                     else:
-                        u_base1_t = torch.zeros(
-                            (1,), dtype=torch.float32, device=self.device
+                        # Compute (R,A) gradients at t+1 from critic and actor Jacobian du_{t+1}/dR_{t+1}
+                        r_tp1_req = r_tp1.detach().clone()
+                        r_tp1_req.requires_grad_(True)
+
+                        u_base1 = 0.0
+                        if self._dhp_use_baseline:
+                            u_base1 = self._dhp_baseline_u_norm(
+                                x=x1_np,
+                                theta_ref=theta_ref1,
+                                q_ref=q_ref1,
+                                preview=True,
+                            )
+                        u_base1_t = r_tp1.new_tensor([u_base1])
+
+                        delta1 = self.actor(r_tp1_req.unsqueeze(0)).squeeze(0)
+                        u_tp1_det = torch.clamp(
+                            u_base1_t + float(self._dhp_residual_scale) * delta1,
+                            low_t,
+                            high_t,
                         )
 
-                    delta1 = self.actor(r_tp1_req.unsqueeze(0)).squeeze(0)
-                    u_tp1_det = torch.clamp(
-                        u_base1_t + float(self._dhp_residual_scale) * delta1,
-                        low_t,
-                        high_t,
-                    )
+                        du_dR_rows = []
+                        for i in range(int(u_tp1_det.shape[0])):
+                            grad_i = torch.autograd.grad(
+                                outputs=u_tp1_det[i],
+                                inputs=r_tp1_req,
+                                grad_outputs=torch.ones_like(u_tp1_det[i]),
+                                retain_graph=True,
+                                create_graph=False,
+                                allow_unused=False,
+                            )[0]
+                            du_dR_rows.append(grad_i)
+                        du_dR_tp1 = torch.stack(du_dR_rows, dim=0)  # (act_dim, r_dim)
 
-                    du_dR_rows = []
-                    for i in range(int(u_tp1_det.shape[0])):
-                        grad_i = torch.autograd.grad(
-                            outputs=u_tp1_det[i],
-                            inputs=r_tp1_req,
-                            grad_outputs=torch.ones_like(u_tp1_det[i]),
-                            retain_graph=True,
-                            create_graph=False,
-                            allow_unused=False,
-                        )[0]
-                        du_dR_rows.append(grad_i)
-                    du_dR_tp1 = torch.stack(du_dR_rows, dim=0)  # (act_dim, r_dim)
+                        with torch.no_grad():
+                            j1, jr1, ja1 = self.critic(
+                                r_tp1.unsqueeze(0), u_tp1_det.detach().unsqueeze(0)
+                            )
+                            j1_s = j1.squeeze(0).squeeze(-1)
+                            jr1_s = jr1.squeeze(0)
+                            ja1_s = ja1.squeeze(0)
 
-                    with torch.no_grad():
-                        j1, jr1, ja1 = self.critic(
-                            r_tp1.unsqueeze(0), u_tp1_det.detach().unsqueeze(0)
-                        )
-                        j1_s = j1.squeeze(0).squeeze(-1)
-                        jr1_s = jr1.squeeze(0)
-                        ja1_s = ja1.squeeze(0)
-
-                    lam_tilde_tp1 = jr1_s + (du_dR_tp1.T @ ja1_s)
+                        lam_tilde_tp1 = jr1_s + (du_dR_tp1.T @ ja1_s)
                     assert self._dhp_A is not None and self._dhp_B is not None
                     jr_target = dU_dR + float(self.gamma) * (
                         self._dhp_A.T @ lam_tilde_tp1
@@ -2283,7 +2251,6 @@ class ADP(BaseRLModel):
                     ).reshape_as(dU_du)
 
                     # Scalar J target (only for ADGDHP)
-                    bootstrap = 0.0 if bool(terminated) else 1.0
                     cost_t = (
                         w_theta * (e_theta * e_theta)
                         + w_q * (e_q * e_q)
@@ -2291,9 +2258,7 @@ class ADP(BaseRLModel):
                         + w_du * torch.sum(du0 * du0)
                         + w_jerk * torch.sum(ddu0 * ddu0)
                     )
-                    j_target = (
-                        cost_t.detach() + float(bootstrap) * float(self.gamma) * j1_s
-                    )
+                    j_target = cost_t.detach() + float(self.gamma) * j1_s
 
                     critic_loss_t = None
                     if do_critic:
@@ -2397,6 +2362,9 @@ class ADP(BaseRLModel):
                     # Avoid exploration noise while actor is frozen to keep trajectories stable.
                     act = self.select_action(obs, evaluate=not do_actor)
                     next_obs, reward, terminated, truncated, info = self.env.step(act)
+                    next_obs = transition_observation(
+                        next_obs, terminated or truncated, info
+                    )
                     next_obs = _as_flat_np(next_obs)
 
                 done_env = bool(terminated or truncated)
@@ -2444,8 +2412,10 @@ class ADP(BaseRLModel):
                     # For canonical ADHDP it is more stable to train on the utility U (cost),
                     # not on shaped reward. If env provides cost_total, use reward=-cost_total.
                     reward_for_update = float(reward)
-                    if self.design == "adhdp" and bool(
-                        getattr(self, "_adhdp_use_env_cost", True)
+                    if (
+                        self.design == "adhdp"
+                        and not terminated
+                        and bool(getattr(self, "_adhdp_use_env_cost", True))
                     ):
                         try:
                             cost_total = float(info.get("cost_total"))
@@ -2495,6 +2465,7 @@ class ADP(BaseRLModel):
                 obs = next_obs
                 done = done_env
                 if max_steps_i is not None and steps >= max_steps_i:
+                    truncated = bool(truncated or not terminated)
                     break
 
             self.writer.log_episode(
@@ -2515,6 +2486,16 @@ class ADP(BaseRLModel):
                     env_step=total_steps,
                 )
 
+        # Short runs and replay warmup may finish before the logging interval.
+        if self._updates == 0 or self._updates % self.log_every_updates:
+            self.writer.add_scalar(
+                schema.TRAIN_UPDATES, self._updates, env_step=total_steps
+            )
+            self.writer.add_scalar(
+                schema.TRAIN_LR,
+                float(self.actor_optim.param_groups[0]["lr"]),
+                env_step=total_steps,
+            )
         self.writer.flush()
         self.writer.assert_contract_satisfied()
         return {"total_steps": int(total_steps)}

@@ -25,6 +25,7 @@ from tqdm import tqdm
 
 from tensoraerospace.optimization.agent import OptimizableAgent
 
+from .._transitions import transition_observation
 from ..base import (
     BaseRLModel,
     TheEnvironmentDoesNotMatch,
@@ -1517,7 +1518,8 @@ class MPCAgent(BaseRLModel):
                 f"obs_to_state produced state of size {x.size}, "
                 f"expected {self.state_dim}"
             )
-        return x
+        # A simulator may return a view of its own mutable state.
+        return x.copy()
 
     def _action_env_from_internal(self, u: np.ndarray) -> np.ndarray:
         u = np.asarray(u, dtype=np.float32).reshape(-1)
@@ -1897,9 +1899,10 @@ class MPCAgent(BaseRLModel):
                 next_obs, _reward, terminated, truncated, _info = self.env.step(
                     self._action_env_from_internal(u_internal)
                 )
-                next_state = self._state_from_obs(next_obs)
-
                 done_env = bool(terminated or truncated)
+                next_state = self._state_from_obs(
+                    transition_observation(next_obs, done_env, _info)
+                )
                 done_bootstrap = float(bool(terminated))
                 self.memory.push(state, u_internal, 0.0, next_state, done_bootstrap)
 

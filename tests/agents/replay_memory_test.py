@@ -56,3 +56,12 @@ def test_replay_memory_save_and_load(tmp_path: Path):
     mem2 = ReplayMemory(capacity=3, seed=0)
     mem2.load_buffer(str(save_path))
     assert len(mem2) == 3
+
+
+def test_replay_sampling_is_independent_of_other_buffers():
+    left, right = ReplayMemory(10, seed=3), ReplayMemory(10, seed=3)
+    for i in range(10):
+        left.push(*_make_transition(i))
+        right.push(*_make_transition(i))
+    for _ in range(4):
+        np.testing.assert_array_equal(left.sample(5)[0], right.sample(5)[0])

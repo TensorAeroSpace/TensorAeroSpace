@@ -141,7 +141,9 @@ def trim_and_agent(cfg):
             R=R,
             gamma=gamma,
             gamma_rls=0.9995,
-            phi_init=1e3,
+            # Match the RLS prior used by the tuned F-16 demonstration.
+            # The smaller prior can lose the healthy trim in the 60 s run.
+            phi_init=2e4,
             policy_eval_window=300,
             policy_eval_every=20,
             policy_eval_warmup_updates=40,

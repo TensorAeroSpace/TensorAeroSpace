@@ -19,6 +19,7 @@ import torch.nn.functional as F
 from torch.optim import Adam
 from tqdm import tqdm
 
+from .._transitions import transition_observation, vector_replay_targets
 from ..base import (
     BaseRLModel,
     TheEnvironmentDoesNotMatch,
@@ -281,12 +282,16 @@ class SAC(BaseRLModel):
         action_batch_t = torch.as_tensor(
             action_batch, dtype=torch.float32, device=self.device
         )
+        # Both scalar and one-element rewards must give one target per row.
+        # An extra singleton dimension would broadcast the target to (B, B, 1).
+        if np.size(reward_batch) != batch_size or np.size(done_batch) != batch_size:
+            raise ValueError("Expected one reward and one done flag per transition")
         reward_batch_t = torch.as_tensor(
             reward_batch, dtype=torch.float32, device=self.device
-        ).unsqueeze(1)
+        ).reshape(batch_size, 1)
         done_batch_t = torch.as_tensor(
             done_batch, dtype=torch.float32, device=self.device
-        ).unsqueeze(1)
+        ).reshape(batch_size, 1)
         mask_batch = 1.0 - done_batch_t
 
         with torch.no_grad():
@@ -334,8 +339,12 @@ class SAC(BaseRLModel):
         self.policy_optim.step()
 
         if self.automatic_entropy_tuning:
+            # The target -dim(A) is defined in normalized action coordinates.
+            # Undo the affine log-Jacobian from the physical density for alpha.
+            scale = cast(torch.Tensor, self.policy.action_scale)
+            normalized_log_pi = log_pi.detach() + scale.log().sum()
             alpha_loss = -(
-                self.log_alpha * (log_pi + self.target_entropy).detach()
+                self.log_alpha * (normalized_log_pi + self.target_entropy)
             ).mean()
 
             self.alpha_optim.zero_grad()
@@ -451,7 +460,7 @@ class SAC(BaseRLModel):
         if verbose:
             ep_iter = tqdm(ep_iter)
         for i_episode in ep_iter:
-            episode_reward = 0
+            episode_reward = 0.0
             episode_steps = 0
             done = False
             last_terminated = False
@@ -459,7 +468,7 @@ class SAC(BaseRLModel):
             state, _ = self.env.reset()
             while not done:
                 action = self.select_action(state)
-                if len(self.memory) > self.batch_size:
+                if len(self.memory) >= self.batch_size:
                     for _ in range(self.updates_per_step):
                         # Update parameters of all the networks. Stash the
                         # current cumulative env-step so that update_parameters
@@ -475,13 +484,8 @@ class SAC(BaseRLModel):
                 # observation buffer in place. ReplayMemory.push is too late.
                 state_snapshot = np.array(state, copy=True)
                 next_state, reward, terminated, truncated, info = self.env.step(action)
-                final_state = info.get("final_observation")
-                if final_state is None:
-                    final_state = info.get("terminal_observation")
-                replay_next = (
-                    final_state
-                    if (terminated or truncated) and final_state is not None
-                    else next_state
+                replay_next = transition_observation(
+                    next_state, terminated or truncated, info
                 )
                 self.total_env_steps += 1
                 last_terminated = bool(terminated)
@@ -492,6 +496,7 @@ class SAC(BaseRLModel):
                 done_env = bool(terminated or truncated)
                 done_bootstrap = float(bool(terminated))
                 episode_steps += 1
+                reward = float(np.asarray(reward).item())
                 episode_reward += reward
                 self.memory.push(
                     state_snapshot, action, reward, replay_next, done_bootstrap
@@ -527,32 +532,7 @@ class SAC(BaseRLModel):
             "updates": int(self.total_updates - starting_updates),
         }
 
-    @staticmethod
-    def _vector_replay_targets(next_obs, terminated, truncated, info, auto_reset):
-        """Recover final observations when a vector env resets in step()."""
-        next_states = next_obs.detach().cpu().numpy().copy()
-        terminals = terminated.detach().cpu().numpy().reshape(-1).astype(bool)
-        done = terminals | truncated.detach().cpu().numpy().reshape(-1).astype(bool)
-        if not auto_reset:
-            return next_states, terminals.astype(np.float32)
-
-        # Older custom envs do not expose final observations. Keep their
-        # conservative terminal mask instead of bootstrapping across episodes.
-        masks = done.astype(np.float32)
-        final = info.get("final_observation")
-        if final is None:
-            return next_states, masks
-        valid = info.get("_final_observation", done)
-        if torch.is_tensor(final):
-            final = final.detach().cpu().numpy()
-        if torch.is_tensor(valid):
-            valid = valid.detach().cpu().numpy()
-        valid = np.asarray(valid, dtype=bool).reshape(-1)
-        for i in np.flatnonzero(done & valid):
-            if final[i] is not None:
-                next_states[i] = final[i]
-                masks[i] = float(terminals[i])
-        return next_states, masks
+    _vector_replay_targets = staticmethod(vector_replay_targets)
 
     def train_vector(
         self,
@@ -999,6 +979,16 @@ class SAC(BaseRLModel):
             if isinstance(critic_target_obj, torch.nn.Module)
             else critic_target_obj
         )
+
+        # Older policies (including the published B747 model) kept action
+        # bounds as plain attributes. Recover the pair from the saved env,
+        # while still requiring all learned weights and complete modern pairs.
+        if "action_scale" not in policy_state and "action_bias" not in policy_state:
+            policy_state = dict(policy_state)
+            policy_state["action_scale"] = new_agent.policy.action_scale
+            policy_state["action_bias"] = new_agent.policy.action_bias
+            if isinstance(new_agent.policy, DeterministicPolicy):
+                policy_state.setdefault("noise", new_agent.policy.noise)
 
         new_agent.policy.load_state_dict(policy_state)
         new_agent.critic.load_state_dict(critic_state)

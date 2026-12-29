@@ -171,12 +171,14 @@ class ControlBenchmark:
         ):
             raise ValueError("dt and tolerance must be finite and positive")
         amplitude = float(reference[-1] - signal_val)
-        if amplitude == 0:
-            raise ValueError("Commanded step amplitude must be nonzero")
-        metrics = self.benchmarking_one_step(reference, output, signal_val, dt)
+        if not np.isfinite(amplitude) or amplitude == 0:
+            raise ValueError("Commanded step amplitude must be finite and nonzero")
         ref, response = find_step_function(reference, output, signal_val)
-        if not np.allclose(ref, reference[-1]):
+        # Compare deviations from the initial level so a large DC offset
+        # cannot hide a second step within the relative tolerance.
+        if not np.allclose(ref - signal_val, amplitude, atol=0.0):
             raise ValueError("Expected one constant reference after the step")
+        metrics = self.benchmarking_one_step(reference, output, signal_val, dt)
         band = tolerance * abs(amplitude)
         outside = np.flatnonzero(
             (response < reference[-1] - band) | (response > reference[-1] + band)

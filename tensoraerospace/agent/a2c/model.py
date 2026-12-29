@@ -17,6 +17,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from tqdm import tqdm
 
+from .._transitions import transition_observation
 from ..base import (
     BaseRLModel,
     TheEnvironmentDoesNotMatch,
@@ -551,12 +552,7 @@ class A2C(BaseRLModel):
             )
             self.done = terminated or truncated
 
-            final_state = info.get(
-                "final_observation", info.get("terminal_observation")
-            )
-            target_state = (
-                final_state if self.done and final_state is not None else next_state
-            )
+            target_state = transition_observation(next_state, self.done, info)
             memory.append(
                 RolloutTransition(
                     action.copy(),
