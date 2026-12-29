@@ -66,6 +66,10 @@ updates:
       time: "09:00"
       timezone: "Europe/Moscow"
     open-pull-requests-limit: 3
+    # Синхронизировать с верхней границей Python в pyproject.toml.
+    ignore:
+      - dependency-name: "python"
+        versions: [">= 3.14"]
     reviewers:
       - "asmazaev"
     assignees:
