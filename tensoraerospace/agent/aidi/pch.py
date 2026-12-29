@@ -5,9 +5,10 @@ compares it to the current measured acceleration ``ω̇_meas`` to compute the
 hedge signal ``ν_h = ν_des_prev − ω̇_meas`` — the gap the inner loop failed
 to close, attributed to actuator dynamics or saturation. The reference
 models subtract this hedge from their derivatives before integrating, which
-prevents reference-rate wind-up during saturation. After ``freeze_after``
-ticks of persistent gap on a given axis, that axis's reference rate is
-hard-frozen until the gap closes.
+prevents reference-rate wind-up during saturation. When actuator feedback
+is available, only count a gap as persistent if actuator motion fails to
+close it. Hold the reference rate after ``freeze_after`` consecutive ticks
+without progress on that axis.
 """
 
 from __future__ import annotations
@@ -56,12 +57,16 @@ class PseudoControlHedge:
         self,
         nu_des_prev: np.ndarray,
         omega_dot_meas: np.ndarray,
+        *,
+        control_effect: np.ndarray | None = None,
     ) -> np.ndarray:
         """Compute hedge and update the freeze counters.
 
         Args:
             nu_des_prev: Virtual control demanded on the previous tick.
             omega_dot_meas: Measured angular acceleration this tick.
+            control_effect: Estimated change in acceleration from the last
+                measured actuator displacement, in rate-axis coordinates.
 
         Returns:
             Hedge vector ``ν_h`` of shape ``(n_y,)``.
@@ -72,6 +77,13 @@ class PseudoControlHedge:
             raise ValueError(f"both inputs must have length {self.n_y}")
         hedge = nu - omd
         gap_active = np.abs(hedge) > self.gap_tol
+        if control_effect is not None:
+            effect = np.asarray(control_effect, dtype=np.float64).reshape(-1)
+            if effect.size != self.n_y or not np.isfinite(effect).all():
+                raise ValueError("control_effect must be a finite n_y vector")
+            # A lagging actuator can still drive the acceleration toward the
+            # requested value. Keep hedging, but release the hard hold.
+            gap_active &= hedge * effect <= 0.0
         self.saturation_counter = np.where(
             gap_active,
             self.saturation_counter + 1,

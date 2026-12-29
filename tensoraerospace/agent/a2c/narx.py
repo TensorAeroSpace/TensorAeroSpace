@@ -16,6 +16,7 @@ from torch import nn
 from torch.nn import functional as F
 
 # Lazy tensorboard import (see tensoraerospace.agent.metrics)
+from .._transitions import transition_observation
 from ..metrics import MetricWriter, create_metric_writer, schema  # noqa: E402
 
 
@@ -732,7 +733,9 @@ class Runner:
             )
             self.done = terminated or truncated
             reward_float = float(reward)
-            next_state = self._flatten_observation(next_state)
+            next_state = self._flatten_observation(
+                transition_observation(next_state, self.done, info)
+            )
 
             memory.append(
                 NARXTransition(

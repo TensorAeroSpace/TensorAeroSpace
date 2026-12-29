@@ -183,7 +183,7 @@ def test_automatic_entropy_tuning_initialization(sac_auto_entropy):
 def test_automatic_entropy_tuning_update(sac_auto_entropy):
     """Test that alpha is updated during parameter updates."""
     memory = _StubMemory(obs_dim=3, act_dim=2, batch=4)
-    alpha_before = sac_auto_entropy.alpha
+    assert sac_auto_entropy.alpha > 0
 
     # Perform multiple updates
     for i in range(5):
@@ -669,3 +669,38 @@ def test_memory_capacity_limit(tiny_env):
 
     # Memory should not exceed capacity
     assert len(agent.memory) <= agent.memory.capacity
+
+
+@pytest.mark.parametrize("policy_type", ["Gaussian", "Deterministic"])
+@pytest.mark.parametrize("whole_module", [False, True])
+def test_load_legacy_sac_without_registered_action_buffers(
+    tmp_path, tiny_env, policy_type, whole_module
+):
+    """Old B747 exports used plain attributes for non-trainable tensors."""
+    agent = SAC(tiny_env, hidden_size=8, device="cpu", policy_type=policy_type)
+    obs, _ = tiny_env.reset()
+    expected = agent.select_action(obs, evaluate=True)
+    agent.save(tmp_path)
+    folder = next(tmp_path.iterdir())
+    for name in ("action_scale", "action_bias", "noise"):
+        if name in agent.policy._buffers:
+            value = getattr(agent.policy, name)
+            delattr(agent.policy, name)
+            setattr(agent.policy, name, value)
+    old = agent.policy if whole_module else agent.policy.state_dict()
+    torch.save(old, folder / "policy.pth")
+
+    restored = SAC.from_pretrained(folder)
+    np.testing.assert_allclose(restored.select_action(obs, evaluate=True), expected)
+
+
+@pytest.mark.parametrize("key", ["action_bias", "linear1.weight"])
+def test_sac_still_rejects_incomplete_checkpoint(tmp_path, tiny_env, key):
+    agent = SAC(tiny_env, hidden_size=8, device="cpu")
+    agent.save(tmp_path)
+    folder = next(tmp_path.iterdir())
+    state = agent.policy.state_dict()
+    del state[key]
+    torch.save(state, folder / "policy.pth")
+    with pytest.raises(RuntimeError, match=key):
+        SAC.from_pretrained(folder)

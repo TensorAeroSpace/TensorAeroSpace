@@ -33,6 +33,7 @@ import torch.nn.functional as F
 from huggingface_hub import snapshot_download
 from torch.optim import Adam
 
+from .._transitions import transition_observation
 from ..adp.networks import DeterministicActor, QCritic
 from ..base import (
     BaseRLModel,
@@ -43,8 +44,8 @@ from ..metrics import create_metric_writer, schema
 
 
 def _as_flat_np(x: Any) -> np.ndarray:
-    arr = np.asarray(x, dtype=np.float32)
-    return arr.reshape(-1)
+    # Some environments reuse their observation buffer on every step.
+    return np.array(x, dtype=np.float32, copy=True).reshape(-1)
 
 
 def _safe_torch_load_dict(
@@ -514,7 +515,13 @@ class ADHDP(BaseRLModel):
         self._pid_i = 0.0
         self._pid_prev_meas = 0.0
 
-    def _baseline_action(self, obs_t: torch.Tensor) -> torch.Tensor:
+    def _pid_state(self) -> tuple[float, float]:
+        """Snapshot the PID before computing a hypothetical policy action."""
+        return self._pid_i, self._pid_prev_meas
+
+    def _baseline_action(
+        self, obs_t: torch.Tensor, *, pid_state: tuple[float, float] | None = None
+    ) -> torch.Tensor:
         """PD/PID baseline from normalized observation.
 
         Expected obs format (ImprovedB747Env):
@@ -571,8 +578,9 @@ class ADHDP(BaseRLModel):
                 err = e_theta_n
 
             # Keep PID state only for sequential use (batch==1).
-            i_curr = float(self._pid_i)
-            prev_meas = float(self._pid_prev_meas)
+            # An explicit snapshot is read-only. Critic lookahead and actor
+            # optimization must never advance the live controller.
+            i_curr, prev_meas = self._pid_state() if pid_state is None else pid_state
             if int(obs_t.shape[0]) == 1:
                 meas0 = float(meas[0].item())
                 err0 = float(err[0].item())
@@ -598,8 +606,9 @@ class ADHDP(BaseRLModel):
                         + float(kd) * derivative
                     )
                     u_sat = float(np.clip(u_unsat, -1.0, 1.0))
-                self._pid_i = float(i_candidate)
-                self._pid_prev_meas = float(meas0)
+                if pid_state is None:
+                    self._pid_i = float(i_candidate)
+                    self._pid_prev_meas = float(meas0)
                 u = torch.as_tensor([[u_sat]], dtype=torch.float32, device=obs_t.device)
             else:
                 # Batch call (e.g. warm-start dataset collection): stateless, no derivative, no integration update.
@@ -621,10 +630,11 @@ class ADHDP(BaseRLModel):
         *,
         evaluate: bool,
         force_baseline: bool = False,
+        pid_state: tuple[float, float] | None = None,
     ) -> torch.Tensor:
         """Return policy action tensor for a batch of observations."""
         if bool(force_baseline):
-            return self._baseline_action(obs_t)
+            return self._baseline_action(obs_t, pid_state=pid_state)
 
         # --- choose raw action ---
         if (
@@ -651,7 +661,7 @@ class ADHDP(BaseRLModel):
         else:
             # Actor-based action
             if self.policy_mode == "residual":
-                base = self._baseline_action(obs_t)
+                base = self._baseline_action(obs_t, pid_state=pid_state)
                 res = self.actor(obs_t)
                 a = base + float(self.residual_scale) * res
             else:
@@ -958,7 +968,10 @@ class ADHDP(BaseRLModel):
 
         with torch.no_grad():
             next_act_t = self._policy_action_t(
-                next_obs_t, evaluate=True, force_baseline=bool(force_baseline_policy)
+                next_obs_t,
+                evaluate=True,
+                force_baseline=bool(force_baseline_policy),
+                pid_state=self._pid_state(),
             )
             q_next = self.critic(next_obs_t, next_act_t)
             target_q = cost_t + (1.0 - done_t) * self.gamma * q_next
@@ -975,12 +988,12 @@ class ADHDP(BaseRLModel):
         actor_loss_t = torch.as_tensor(0.0, dtype=torch.float32, device=self.device)
         if bool(do_actor_update):
             actor_act = self._policy_action_t(
-                obs_t, evaluate=True, force_baseline=False
+                obs_t, evaluate=True, force_baseline=False, pid_state=self._pid_state()
             )
             actor_loss_t = self.critic(obs_t, actor_act).mean()
             if float(self._actor_bc_coef) > 0.0:
                 with torch.no_grad():
-                    u_base = self._baseline_action(obs_t)
+                    u_base = self._baseline_action(obs_t, pid_state=self._pid_state())
                 if self.policy_mode == "residual":
                     # Regularize residual towards zero (i.e., stay close to baseline)
                     res = self.actor(obs_t)
@@ -1018,8 +1031,16 @@ class ADHDP(BaseRLModel):
             last = float(loss_t.item())
         return float(last)
 
-    def _actor_update(self, *, obs_t: torch.Tensor, n_steps: int) -> float:
+    def _actor_update(
+        self,
+        *,
+        obs_t: torch.Tensor,
+        n_steps: int,
+        pid_state: tuple[float, float] | None = None,
+    ) -> float:
         """Run N actor gradient steps (critic weights held fixed)."""
+        if pid_state is None:
+            pid_state = self._pid_state()
         last = 0.0
         # Freeze critic weights to avoid wasting compute (still allows dJ/da).
         prev_req = [p.requires_grad for p in self.critic.parameters()]
@@ -1028,7 +1049,7 @@ class ADHDP(BaseRLModel):
                 p.requires_grad_(False)
             for _ in range(max(1, int(n_steps))):
                 actor_act = self._policy_action_t(
-                    obs_t, evaluate=True, force_baseline=False
+                    obs_t, evaluate=True, force_baseline=False, pid_state=pid_state
                 )
                 # Default actor objective: minimize critic output J(s, π(s)).
                 # In distillation mode we intentionally DO NOT include this term, because
@@ -1076,7 +1097,7 @@ class ADHDP(BaseRLModel):
 
                 if float(self._actor_bc_coef) > 0.0:
                     with torch.no_grad():
-                        u_base = self._baseline_action(obs_t)
+                        u_base = self._baseline_action(obs_t, pid_state=pid_state)
                     if self.policy_mode == "residual":
                         res = self.actor(obs_t)
                         loss_t = loss_t + float(self._actor_bc_coef) * F.mse_loss(
@@ -1212,6 +1233,7 @@ class ADHDP(BaseRLModel):
                 obs_t = torch.as_tensor(
                     obs.reshape(1, -1), dtype=torch.float32, device=self.device
                 )
+                pid_before = self._pid_state()
                 with torch.no_grad():
                     if bool(execute_teacher):
                         # Use deterministic teacher by default; enable noise via teacher_rollout_noise_std.
@@ -1226,6 +1248,9 @@ class ADHDP(BaseRLModel):
                         )
                 act = np.asarray(act_t.squeeze(0).cpu().numpy(), dtype=np.float32)
                 next_obs, reward, terminated, truncated, info = self.env.step(act)
+                next_obs = transition_observation(
+                    next_obs, terminated or truncated, info
+                )
                 next_obs = _as_flat_np(next_obs)
 
                 done_env = bool(terminated or truncated)
@@ -1279,6 +1304,7 @@ class ADHDP(BaseRLModel):
                                 next_obs_t_u,
                                 evaluate=True,
                                 force_baseline=bool(force_baseline),
+                                pid_state=self._pid_state(),
                             )
                         q_next_u = self.critic(next_obs_t_u, next_act_t_u)
                         target_q_u = cost_t_u + (1.0 - done_t_u) * self.gamma * q_next_u
@@ -1290,7 +1316,9 @@ class ADHDP(BaseRLModel):
                     )
                 if bool(do_actor):
                     actor_loss = self._actor_update(
-                        obs_t=obs_t_u, n_steps=int(self.actor_updates_per_step)
+                        obs_t=obs_t_u,
+                        n_steps=int(self.actor_updates_per_step),
+                        pid_state=pid_before,
                     )
                 last_critic_loss = float(critic_loss)
                 last_actor_loss = float(actor_loss)
@@ -1361,6 +1389,7 @@ class ADHDP(BaseRLModel):
                 obs = next_obs
                 done = done_env
                 if max_steps_i is not None and steps >= max_steps_i:
+                    truncated = bool(truncated or not terminated)
                     break
 
             self.writer.log_episode(
@@ -1382,6 +1411,16 @@ class ADHDP(BaseRLModel):
                 except (TypeError, ValueError, AttributeError):
                     pass
 
+        # Short runs and replay warmup may finish before the logging interval.
+        if self._updates == 0 or self._updates % self.log_every_updates:
+            self.writer.add_scalar(
+                schema.TRAIN_UPDATES, self._updates, env_step=total_steps
+            )
+            self.writer.add_scalar(
+                schema.TRAIN_LR,
+                float(self.actor_optim.param_groups[0]["lr"]),
+                env_step=total_steps,
+            )
         self.writer.flush()
         self.writer.assert_contract_satisfied()
         return {"total_steps": int(total_steps)}

@@ -132,6 +132,19 @@ class IncrementalModel:
             self.input_magnitude_limits,
         )
 
+    def _record_input(self, command: np.ndarray) -> None:
+        """Keep the applied command as the baseline for the next measurement."""
+        if self.time_step == 0:
+            # There is no earlier measurement for a slew limit or increment.
+            self.ut = np.clip(
+                self._as_input_signal(command),
+                -self.input_magnitude_limits,
+                self.input_magnitude_limits,
+            )
+            self.ut_1 = self.ut.copy()
+        else:
+            self.ut = self._apply_input_limits(command)
+
     def save_matrix(self):
         """Save identification matrices to disk (NumPy .npy files)."""
         np.save("./incremental_model/g", self.G)
@@ -222,17 +235,9 @@ class IncrementalModel:
                 f"({self.number_states}, 1)."
             )
 
-        ut_0 = self._as_input_signal(ut_0)
-
-        # Verifying that the inputs meets the platforms constraints
-        if self.time_step == 0:
-            self.ut_1 = ut_0
-        ut = self._apply_input_limits(ut_0)
-
-        # Store the input variables
-        self.xt = xt_arr
-        self.ut = ut
-        self.store_input[:, self.time_step] = np.reshape(ut, [ut.shape[0]])
+        self._record_input(ut_0)
+        self.xt = xt_arr.copy()
+        self.store_input[:, self.time_step] = self.ut[:, 0]
 
         # Obtain the A matrix and the x vector
         A_LS_matrix = self.build_A_LS_matrix()
@@ -271,16 +276,12 @@ class IncrementalModel:
             )
             return np.asarray(xt1_est)
         elif len(args) == 2:
-            self.xt = np.asarray(args[0], dtype=float).reshape(-1, 1)
-            ut_0 = self._as_input_signal(args[1])
+            self.xt = np.array(args[0], dtype=float).reshape(self.number_states, 1)
+            self._record_input(args[1])
             if self.time_step == 0:
-                self.ut_1 = ut_0
                 self.xt_1 = self.xt
-            # Estimate the next time step states
 
-            ut = self._apply_input_limits(ut_0)
-
-            self.delta_ut = ut - self.ut_1
+            self.delta_ut = self.ut - self.ut_1
             self.delta_xt = self.xt - self.xt_1
             xt1_est = (
                 self.xt

@@ -17,7 +17,10 @@ import plotly.express as px
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
+from tensoraerospace.utils import _sample_position
+
 from .function import (
+    _falling_step,
     damping_degree,
     find_step_function,
     get_lower_upper_bound,
@@ -37,6 +40,21 @@ from .function import (
 
 # Color palette for plots
 COLORS = ["#2E86AB", "#A23B72", "#F18F01", "#C73E1D", "#6A994E", "#7209B7"]
+
+
+def _tracking_mask(count: int, dt: float, start: float, end: float) -> np.ndarray:
+    """Select output timestamps in (start, end] on a uniform sampling grid."""
+    if not np.isfinite(start) or not np.isfinite(end) or start < 0 or end <= start:
+        raise ValueError("Invalid assessment window")
+    first = _sample_position(start, dt)
+    last = _sample_position(end, dt)
+    if last > count - 1:
+        raise ValueError("Invalid assessment window")
+    indices = np.arange(count)
+    mask = (indices > first) & (indices <= last)
+    if not mask.any():
+        raise ValueError("Empty assessment window")
+    return mask
 
 
 class ControlBenchmark:
@@ -75,39 +93,39 @@ class ControlBenchmark:
                   - "ise" (float): integral squared error,
                   - "itae" (float): integral time absolute error,
                   - "oscillation_count" (int): oscillation count,
-                  - "steady_state_value" (float): steady state value,
+                  - "steady_state_value" (float): mean of the last 10% of the response,
                   - "performance_index" (float): comprehensive quality index.
         """
-        control_signal, system_signal = find_step_function(
+        if not np.isfinite(dt) or dt <= 0 or not np.isfinite(signal_val):
+            raise ValueError("Expected positive finite dt and finite signal_val")
+        step_reference, step_response = find_step_function(
             control_signal, system_signal, signal_val=signal_val
         )
+        if (
+            step_reference.size == 0
+            or not np.isfinite(step_reference).all()
+            or not np.isfinite(step_response).all()
+        ):
+            raise ValueError("Expected nonempty finite step signals")
+        falling = _falling_step(control_signal, signal_val)
+        control_signal, system_signal = step_reference, step_response
 
         # Main metrics
         overshooting = overshoot(control_signal, system_signal)
         cnt_time = settling_time(control_signal, system_signal)
-        damp = damping_degree(system_signal)
-
-        # Fix static error calculation - use entire signal after transient process
-        if cnt_time is not None and cnt_time < len(control_signal):
-            static_err = static_error(
-                control_signal[cnt_time:], system_signal[cnt_time:]
-            )
-        else:
-            # If settling time not found or equals array length, use last 10% of signal
-            start_idx = max(0, int(0.9 * len(control_signal)))
-            static_err = static_error(
-                control_signal[start_idx:], system_signal[start_idx:]
-            )
+        directed_response = -system_signal if falling else system_signal
+        damp = damping_degree(directed_response)
+        static_err = static_error(control_signal, system_signal)
 
         # Additional metrics
         rise_t = rise_time(control_signal, system_signal)
-        peak_t = peak_time(system_signal)
+        peak_t = peak_time(directed_response)
         max_dev = maximum_deviation(control_signal, system_signal)
         iae = integral_absolute_error(control_signal, system_signal, dt)
         ise = integral_squared_error(control_signal, system_signal, dt)
         itae = integral_time_absolute_error(control_signal, system_signal, dt)
         osc_count = oscillation_count(system_signal)
-        steady_val = steady_state_value(control_signal)
+        steady_val = steady_state_value(system_signal)
         perf_idx = performance_index(control_signal, system_signal, dt)
 
         return {
@@ -153,14 +171,17 @@ class ControlBenchmark:
         ):
             raise ValueError("dt and tolerance must be finite and positive")
         amplitude = float(reference[-1] - signal_val)
-        if amplitude == 0:
-            raise ValueError("Commanded step amplitude must be nonzero")
-        metrics = self.benchmarking_one_step(reference, output, signal_val, dt)
+        if not np.isfinite(amplitude) or amplitude == 0:
+            raise ValueError("Commanded step amplitude must be finite and nonzero")
         ref, response = find_step_function(reference, output, signal_val)
-        if not np.allclose(ref, reference[-1]):
+        # Compare deviations from the initial level so a large DC offset
+        # cannot hide a second step within the relative tolerance.
+        if not np.allclose(ref - signal_val, amplitude, atol=0.0):
             raise ValueError("Expected one constant reference after the step")
+        metrics = self.benchmarking_one_step(reference, output, signal_val, dt)
+        band = tolerance * abs(amplitude)
         outside = np.flatnonzero(
-            abs(response - reference[-1]) > tolerance * abs(amplitude)
+            (response < reference[-1] - band) | (response > reference[-1] + band)
         )
         settled = int(outside[-1] + 1) if len(outside) else 0
         metrics["command_settling_time"] = (
@@ -199,7 +220,9 @@ class ControlBenchmark:
         output, reference, times, mask = self._tracking_samples(
             reference, output, dt, start, end
         )
-        error = reference[mask] - output[mask]
+        target = reference[mask]
+        measured = output[mask]
+        error = target - measured
         result = dict(
             rmse=np.sqrt(np.mean(error**2, axis=0)),
             mae=np.mean(abs(error), axis=0),
@@ -218,7 +241,12 @@ class ControlBenchmark:
                 raise ValueError(
                     "tolerance must be positive, scalar or one per channel"
                 )
-            outside = np.flatnonzero(np.any(abs(error) > tolerance, axis=1))
+            outside = np.flatnonzero(
+                np.any(
+                    (measured < target - tolerance) | (measured > target + tolerance),
+                    axis=1,
+                )
+            )
             settled = int(outside[-1] + 1) if len(outside) else 0
             result["recovery_time"] = (
                 float(times[mask][settled] - start) if settled < len(error) else None
@@ -266,17 +294,7 @@ class ControlBenchmark:
             raise ValueError("reference must be finite and dt positive")
         times = np.arange(len(output)) * dt
         end = times[-1] if end is None else float(end)
-        if (
-            not np.isfinite(start)
-            or not np.isfinite(end)
-            or start < 0
-            or end <= start
-            or end > times[-1] + 1e-10
-        ):
-            raise ValueError("Invalid assessment window")
-        mask = (times > start) & (times <= end)
-        if not mask.any():
-            raise ValueError("Empty assessment window")
+        mask = _tracking_mask(len(output), dt, start, end)
         return output, reference, times, mask
 
     # Backward-compatible alias for the old misspelled method name
@@ -417,21 +435,25 @@ class ControlBenchmark:
                 col=1,
             )
 
-        # Максимальное значение (перерегулирование)
-        max_idx = np.argmax(system_signal_step)
-        max_val = system_signal_step[max_idx]
-        max_time = ntime[max_idx]
+        # Mark the largest excursion in the direction of the step.
+        falling = _falling_step(control_signal, signal_val)
+        extremum = "Минимум" if falling else "Максимум"
+        peak_idx = (
+            np.argmin(system_signal_step) if falling else np.argmax(system_signal_step)
+        )
+        peak_val = system_signal_step[peak_idx]
+        peak_at = ntime[peak_idx]
 
         fig.add_trace(
             go.Scatter(
-                x=[max_time],
-                y=[max_val],
+                x=[peak_at],
+                y=[peak_val],
                 mode="markers",
-                name=f"Максимум: {max_val:.3f}",
+                name=f"{extremum}: {peak_val:.3f}",
                 marker=dict(color=COLORS[3], size=10, symbol="circle"),
                 hovertemplate=(
-                    f"Максимум<br>Время: {max_time:.3f}с"
-                    f"<br>Значение: {max_val:.3f}"
+                    f"{extremum}<br>Время: {peak_at:.3f}с"
+                    f"<br>Значение: {peak_val:.3f}"
                     f"<br>Перерегулирование: {metrics['overshoot']:.1f}%"
                     "<extra></extra>"
                 ),

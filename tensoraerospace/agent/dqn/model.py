@@ -18,6 +18,7 @@ from gymnasium.spaces import Discrete
 from huggingface_hub import HfApi, snapshot_download
 from tqdm import tqdm
 
+from .._transitions import transition_observation
 from ..metrics import create_metric_writer, schema
 
 # Select device for computation
@@ -181,16 +182,6 @@ def _initialize_target(model: nn.Module, target: nn.Module, env: Any) -> None:
             model(torch.zeros((1, *shape), dtype=torch.float32, device=_DEVICE))
     target.load_state_dict(model.state_dict())
     target.eval()
-
-
-def _replay_next_observation(
-    next_obs: np.ndarray, done: bool, info: Mapping[str, Any]
-) -> np.ndarray:
-    """Use the final transition state when step() also resets the environment."""
-    final = info.get("final_observation")
-    if final is None:
-        final = info.get("terminal_observation")
-    return final if done and final is not None else next_obs
 
 
 def test_model():
@@ -526,7 +517,7 @@ class DQNAgent:
             else:
                 p = np.max(self.replay_buffer.tree[-self.replay_buffer.capacity :])
             # Time limits end the episode but still allow bootstrapping.
-            replay_next = _replay_next_observation(next_obs, done, info)
+            replay_next = transition_observation(next_obs, done, info)
             ready_to_update = self.num_in_buffer >= self.buffer_size
             self.store_transition(
                 p, obs_snapshot, action, reward, replay_next, bool(terminated)
@@ -1270,7 +1261,7 @@ class PERNARXAgent:
             else:
                 p = np.max(self.replay_buffer.tree[-self.replay_buffer.capacity :])
             # Time limits end the episode but still allow bootstrapping.
-            replay_next = _replay_next_observation(next_obs, done, info)
+            replay_next = transition_observation(next_obs, done, info)
             ready_to_update = self.num_in_buffer >= self.buffer_size
             self.store_transition(
                 p, obs_snapshot, action, reward, replay_next, bool(terminated)

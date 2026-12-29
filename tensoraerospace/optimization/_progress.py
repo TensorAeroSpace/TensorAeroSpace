@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import sys
 from contextlib import contextmanager
 
 from optuna.trial import TrialState
@@ -79,7 +80,9 @@ def search_progress(*, total, metric, best_trial=None, enabled=True):
             total=total,
             desc="Searching",
             unit="trial",
-            dynamic_ncols=True,
+            # A redirected stream has no terminal width. Avoid cutting off
+            # the rejection count when the parent process exports COLUMNS.
+            dynamic_ncols=sys.stderr.isatty(),
             miniters=1,
             bar_format=_BAR_FORMAT,
         )

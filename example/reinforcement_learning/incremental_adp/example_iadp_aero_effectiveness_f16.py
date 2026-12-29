@@ -160,8 +160,11 @@ PID_GAIN_BOUNDS = ((0.5, 1000.0), (0.5, 5000.0), (0.001, 100.0))
 
 
 def selected_tuning():
-    """Starting settings for the unregularized critic; rerun healthy tuning."""
-    from .example_iadp_tuned_f16 import Tuning
+    """Initial settings for the integral critic and healthy-only tuning."""
+    if __package__:
+        from .example_iadp_tuned_f16 import Tuning
+    else:  # Running the file directly from the examples directory.
+        from example_iadp_tuned_f16 import Tuning
 
     return Tuning(forgetting=0.9999)
 
@@ -170,7 +173,10 @@ def search_healthy():
     """Compare forgetting settings without evaluating any damaged plant."""
     from dataclasses import asdict, replace
 
-    from . import example_iadp_tuned_f16 as tuned
+    if __package__:
+        from . import example_iadp_tuned_f16 as tuned
+    else:  # Running the file directly from the examples directory.
+        import example_iadp_tuned_f16 as tuned
 
     cfg = tuned.baseline.Experiment(duration=500.0, loss=0.0)
     _, nominal, _ = tuned.baseline.trim_and_agent(cfg)
@@ -198,8 +204,12 @@ def run_comparison(cfg, aero_fault, *, tuning=None, pid_gains=NOMINAL_PID_GAINS)
     """Compare continuously learning iADP and fixed-gain PID, with healthy controls."""
     from dataclasses import asdict
 
-    from . import example_iadp_tuned_f16 as tuned
-    from .example_iadp_long_horizon_f16 import window_metrics
+    if __package__:
+        from . import example_iadp_tuned_f16 as tuned
+        from .example_iadp_long_horizon_f16 import window_metrics
+    else:  # Running the file directly from the examples directory.
+        import example_iadp_tuned_f16 as tuned
+        from example_iadp_long_horizon_f16 import window_metrics
 
     tuning = selected_tuning() if tuning is None else tuning
     if not 0 < aero_fault.time_s < cfg.duration:
@@ -362,7 +372,10 @@ def main():
     import argparse
     from pathlib import Path
 
-    from . import example_iadp_tuned_f16 as tuned
+    if __package__:
+        from . import example_iadp_tuned_f16 as tuned
+    else:  # Running the file directly from the examples directory.
+        import example_iadp_tuned_f16 as tuned
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--duration", type=float, default=500.0)

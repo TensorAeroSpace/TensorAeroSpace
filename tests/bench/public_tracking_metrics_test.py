@@ -55,3 +55,40 @@ def test_invalid_windows_or_actions_are_rejected(kwargs):
     args.update(kwargs)
     with pytest.raises(ValueError):
         ControlBenchmark().tracking_metrics(**args)
+
+
+def test_decimal_windows_keep_the_boundary_sample_and_its_action_together():
+    bench = ControlBenchmark()
+    output = [0, 0, 0, 10, 1]
+    actions = [0, 0, 30, 4]
+    first = bench.tracking_metrics(
+        0, output, 0.1, start=0.2, end=0.3, actions=actions, tolerance=1
+    )
+    second = bench.tracking_metrics(
+        0, output, 0.1, start=0.3, end=0.4, actions=actions, tolerance=1
+    )
+    assert first["iae"] == pytest.approx(1.0)
+    assert first["control_peak"] == 30
+    assert first["recovery_time"] is None
+    assert second["iae"] == pytest.approx(0.1)
+    assert second["control_peak"] == 4
+    assert second["recovery_time"] == pytest.approx(0.1)
+
+
+def test_genuinely_off_grid_window_is_not_rounded_to_the_nearest_sample():
+    metrics = ControlBenchmark().tracking_metrics(
+        0, [0, 0, 1, 2, 3], 0.1, start=0.2 - 1e-10, end=0.3 - 1e-10
+    )
+    assert metrics["iae"] == pytest.approx(0.1)
+    np.testing.assert_array_equal(metrics["final_error"], [-1])
+
+
+@pytest.mark.parametrize("target", [1.0, -1.0])
+def test_command_and_tracking_tolerance_include_exact_band_edges(target):
+    bench = ControlBenchmark()
+    reference = np.full(10, target)
+    output = reference * 1.05
+    metrics = bench.benchmarking_step_response(reference, output, 0, 0.1)
+    assert metrics["command_settling_time"] == 0
+    tracking = bench.tracking_metrics(target, output, 0.1, tolerance=0.05)
+    assert tracking["recovery_time"] == pytest.approx(0.1)

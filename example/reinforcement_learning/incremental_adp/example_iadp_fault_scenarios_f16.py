@@ -14,8 +14,12 @@ from pathlib import Path
 
 import numpy as np
 
-from . import example_iadp_long_horizon_f16 as long_run
-from . import example_iadp_tuned_f16 as tuned
+if __package__:
+    from . import example_iadp_long_horizon_f16 as long_run
+    from . import example_iadp_tuned_f16 as tuned
+else:  # Running the file directly from the examples directory.
+    import example_iadp_long_horizon_f16 as long_run
+    import example_iadp_tuned_f16 as tuned
 
 DamageEvent = tuned.baseline.DamageEvent
 DamageProfile = tuned.baseline.DamageProfile

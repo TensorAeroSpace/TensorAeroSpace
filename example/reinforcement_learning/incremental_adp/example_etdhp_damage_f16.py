@@ -296,20 +296,14 @@ def run_episode(
     last_refit_step = 0
 
     for k in range(n_steps):
-        agent.predict(obs, reference, k)
-        u_cmd = agent.last_action()
+        if online_plant_refit:
+            x_curr_arr = agent.obs_to_state(obs, reference, k).copy()
+        policy = agent.predict if learn else agent.evaluate_action
+        u_cmd = policy(obs, reference, k)
         obs_next, _, terminated, truncated, info = env.step(u_cmd)
 
-        # Append the transition to the buffer (in agent state-transform space)
         if online_plant_refit:
-            try:
-                x_curr_arr = agent._state_transform(obs, reference, k)
-                x_next_arr = agent._state_transform(obs_next, reference, k)
-            except (AttributeError, TypeError):
-                # Fall back: use the global state_transform closure if
-                # accessible
-                x_curr_arr = state_transform(obs, reference, k)
-                x_next_arr = state_transform(obs_next, reference, k)
+            x_next_arr = agent.obs_to_state(obs_next, reference, k + 1).copy()
             plant_buffer.append(
                 (x_curr_arr, np.asarray(u_cmd, dtype=np.float32), x_next_arr)
             )

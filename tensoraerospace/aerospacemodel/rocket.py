@@ -40,7 +40,7 @@ class MissileModel(ModelBase):
         self,
         x0: np.ndarray | list[float],
         number_time_steps: int,
-        selected_state_output: list[int] | None = None,
+        selected_state_output: list[str] | None = None,
         t0: float = 0,
         dt: float = 0.01,
     ) -> None:

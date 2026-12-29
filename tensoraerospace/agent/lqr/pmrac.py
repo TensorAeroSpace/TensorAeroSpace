@@ -3,9 +3,10 @@
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy.linalg import expm, logm, solve_discrete_lyapunov
+from scipy.linalg import expm, logm
 
 from . import LQRAgent
+from ._lyapunov import lyapunov_matrix
 
 
 @dataclass
@@ -93,12 +94,8 @@ class LQRPMRACAgent:
         self.predictor_error_input = transition[
             : self.n_state, self.n_state : 2 * self.n_state
         ]
-        self.P_ref = solve_discrete_lyapunov(
-            self.reference_dynamics.T, np.eye(self.n_state)
-        )
-        self.P_prd = solve_discrete_lyapunov(
-            self.predictor_dynamics.T, np.eye(self.n_state)
-        )
+        self.P_ref = lyapunov_matrix(self.reference_dynamics)
+        self.P_prd = lyapunov_matrix(self.predictor_dynamics)
         self.state_gains = np.zeros((self.n_control, self.n_state))
         self.theta = np.zeros((len(self.cfg.rbf_centers), self.n_control))
         self.reference_state = np.zeros(self.n_state)

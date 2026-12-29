@@ -13,6 +13,7 @@ The model owning the params reads them on the next integrator step.
 
 from __future__ import annotations
 
+from copy import copy
 from math import isfinite
 from typing import Optional
 
@@ -33,10 +34,16 @@ class DamageManager:
     ) -> None:
         self.geometry = geometry
         self.params = params
+        self._baseline = copy(params)
         self.profile: DamageProfile = profile or DamageProfile(events=[])
         self.state = DamageState.healthy(geometry)
         self._injected: list[DamageEvent] = []
         self._applied_profile: set[int] = set()
+
+    @property
+    def nominal_parameters(self):
+        """Return a copy of the pre-event aircraft parameters."""
+        return copy(self._baseline)
 
     def reset(self, *, seed: Optional[int] = None) -> None:
         """Clear all damage and re-apply baseline params.
@@ -47,7 +54,21 @@ class DamageManager:
         self.state = DamageState.healthy(self.geometry)
         self._injected = []
         self._applied_profile.clear()
-        apply_to_params(self.params, self.geometry, self.state)
+        for key in (
+            "m",
+            "S",
+            "l",
+            "bA",
+            "Jx",
+            "Jy",
+            "Jz",
+            "Jxy",
+            "rcgx",
+            "rcgy",
+            "rcgz",
+        ):
+            if hasattr(self._baseline, key):
+                setattr(self.params, key, getattr(self._baseline, key))
 
     def set_profile(self, profile: DamageProfile) -> None:
         """Replace the event profile and clear its consumed-event markers, retaining
@@ -88,8 +109,12 @@ class DamageManager:
             i for i, ev in enumerate(self.profile.events) if id(ev) in triggered_ids
         )
         self._injected = [ev for ev in self._injected if id(ev) not in triggered_ids]
-        if triggered:
-            apply_to_params(self.params, self.geometry, self.state)
+        if any(
+            ev.event_type in ("section_loss", "structural_change") for ev in triggered
+        ):
+            apply_to_params(
+                self.params, self.geometry, self.state, baseline=self._baseline
+            )
         return triggered
 
     def _apply_event(self, ev: DamageEvent) -> None:

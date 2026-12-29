@@ -323,6 +323,16 @@ class IADPAgent(OptimizableAgent):
             )
         if not 0.0 < self.cfg.gamma < 1.0:
             raise ValueError("gamma must lie in (0, 1)")
+        self._validate_actuator_config()
+
+    def _validate_actuator_config(self) -> None:
+        """Check time and actuator bounds before the first prediction."""
+        if not np.isfinite(self.cfg.dt) or self.cfg.dt <= 0:
+            raise ValueError("dt must be finite and positive")
+        for name in ("u_magnitude_limit", "u_rate_limit"):
+            value = getattr(self.cfg, name)
+            if np.isnan(value) or value < 0:
+                raise ValueError(f"{name} must be nonnegative")
 
     def _initialize_cost_weights(self) -> None:
         """Build and validate the quadratic output and control costs."""
@@ -389,6 +399,13 @@ class IADPAgent(OptimizableAgent):
         """
         return np.concatenate([x, ref])
 
+    def _policy_factor(self, G: np.ndarray, GTP: np.ndarray) -> np.ndarray:
+        """Factor the action quadratic only when Eq. (11) has a unique minimum."""
+        H = self.R + self.cfg.gamma * (GTP @ G)
+        if not np.isfinite(H).all():
+            raise np.linalg.LinAlgError("Non-finite action cost curvature")
+        return np.linalg.cholesky(0.5 * (H + H.T))
+
     def _compute_policy_increment(
         self, X_t: np.ndarray, dX_t: np.ndarray
     ) -> np.ndarray:
@@ -400,9 +417,10 @@ class IADPAgent(OptimizableAgent):
         gamma = float(self.cfg.gamma)
 
         GTP = G.T @ P  # (n_control, n_aug)
-        H = R + gamma * (GTP @ G)  # (n_control, n_control)
+        # G can change between critic fits, so check the current curvature too.
+        factor = self._policy_factor(G, GTP)
         rhs = R @ self._delta_prev + gamma * (GTP @ X_t) + gamma * (GTP @ (F @ dX_t))
-        return np.asarray(-np.linalg.solve(H, rhs))
+        return np.asarray(-np.linalg.solve(factor.T, np.linalg.solve(factor, rhs)))
 
     def _excitation(self, step: int) -> np.ndarray:
         """Return the open-loop identification control at ``step``."""
@@ -410,6 +428,8 @@ class IADPAgent(OptimizableAgent):
         if exc is None:
             return np.zeros(self.n_control, dtype=np.float64)
         exc_arr = np.asarray(exc, dtype=np.float64)
+        if not exc_arr.size or not np.isfinite(exc_arr).all():
+            raise ValueError("excitation_signal must be nonempty and finite")
         if exc_arr.ndim == 1:
             if exc_arr.size == self.n_control:
                 return exc_arr.astype(np.float64, copy=True)
@@ -566,6 +586,8 @@ class IADPAgent(OptimizableAgent):
             Scalar diagnostics: RLS residual norm, ``F̃``/``G̃``/``P̃``
             norms, and the one-step cost.
         """
+        if self._last_X is None:
+            raise RuntimeError("learn() must follow an unconsumed predict()")
         x_next = np.asarray(next_x_obs, dtype=np.float64).reshape(-1)
         if x_next.size != self.n_state:
             raise ValueError(
@@ -585,46 +607,38 @@ class IADPAgent(OptimizableAgent):
         self._last_d_delta = applied - self._delta_prev
 
         eps_norm = 0.0
-        cost_t = 0.0
-        if self._last_X is not None:
-            # Incremental identification needs two consecutive transitions.
-            # After reset there is no measured X_{t-1}; assuming dX_t=0
-            # attributes the initial free response to control effectiveness.
-            W = np.concatenate([self._last_dX, self._last_d_delta])
-            if self._X_prev is not None:
-                dX_target = X_next - self._last_X
-                if (
-                    self.cfg.learning_mode == "continuous"
-                    or self.phase == "model_learning"
-                ):
-                    eps = self.rls.update(W, dX_target)
-                else:
-                    eps = dX_target - self.rls.predict(W)
-                eps_norm = float(np.linalg.norm(eps))
-
-            # Cost evaluated at time ``t`` using the action δ_t that was
-            # applied to get from X̂_t to X̂_{t+1}.
-            x_t = self._last_X[: self.n_state]
-            r_t = self._last_X[self.n_state :]
-            err = self.C @ x_t - self.Cr @ r_t
-            cost_t = float(
-                err @ self.Q @ err + self._last_delta @ self.R @ self._last_delta
-            )
-
-            # Fig. 2 / Eq. 10 bootstrap from the incremental model, not the
-            # noisy next measurement used to identify that model. The first
-            # transition has no previous state increment, so retain its
-            # measured target while the incremental history warms up.
-            value_next = X_next
-            if self._X_prev is not None:
-                value_next = self._last_X + self.rls.predict(W)
-            self._learn_value_transition(self._last_X, value_next, cost_t)
-
+        # Incremental identification needs two consecutive transitions.
+        # After reset there is no measured X_{t-1}; assuming dX_t=0
+        # attributes the initial free response to control effectiveness.
+        W = np.concatenate([self._last_dX, self._last_d_delta])
+        if self._X_prev is not None:
+            dX_target = X_next - self._last_X
+            if self.cfg.learning_mode == "continuous" or self.phase == "model_learning":
+                eps = self.rls.update(W, dX_target)
+            else:
+                eps = dX_target - self.rls.predict(W)
+            eps_norm = float(np.linalg.norm(eps))
+        # Cost evaluated at time ``t`` using the action δ_t that was
+        # applied to get from X̂_t to X̂_{t+1}.
+        x_t = self._last_X[: self.n_state]
+        r_t = self._last_X[self.n_state :]
+        err = self.C @ x_t - self.Cr @ r_t
+        cost_t = float(
+            err @ self.Q @ err + self._last_delta @ self.R @ self._last_delta
+        )
+        # Fig. 2 / Eq. 10 bootstrap from the incremental model, not the
+        # noisy next measurement used to identify that model. The first
+        # transition has no previous state increment, so retain its
+        # measured target while the incremental history warms up.
+        value_next = X_next
+        if self._X_prev is not None:
+            value_next = self._last_X + self.rls.predict(W)
+        self._learn_value_transition(self._last_X, value_next, cost_t)
         # Keep X_t as the previous state for predict(X_{t+1}). Storing
         # X_{t+1} here would make every subsequent state increment zero.
-        self._X_prev = self._last_X.copy() if self._last_X is not None else None
-        if self._last_delta is not None:
-            self._delta_prev = self._last_delta.copy()
+        self._X_prev = self._last_X
+        self._last_X = None
+        self._delta_prev = self._last_delta.copy()
         self._step += 1
 
         return {
@@ -693,6 +707,13 @@ class IADPAgent(OptimizableAgent):
             coefficients = np.linalg.lstsq(design, target, rcond=None)[0]
             kernel = coefficients.reshape(n_aug, n_aug)
             kernel = 0.5 * (kernel + kernel.T)
+        # A least-squares fit can make the stationary action a maximum
+        # or a saddle. Keep the last accepted critic for this window.
+        G = self.G
+        try:
+            self._policy_factor(G, G.T @ kernel)
+        except np.linalg.LinAlgError:
+            return
         self.P = kernel
 
     # ------------------------------------------------------------------

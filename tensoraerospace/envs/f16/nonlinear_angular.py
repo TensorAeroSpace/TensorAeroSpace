@@ -354,16 +354,12 @@ class NonlinearAngularF16(gym.Env):
         v_body = _body_velocity(v_for_step, alpha, beta)
         v_inertial = _body_to_inertial_matrix(roll, pitch, yaw) @ v_body
         new_pos = self.position_history[-1] + v_inertial * self.dt
-        # When the model integrates altitude itself (state[14]), use that as
-        # the source of truth for the vertical position. The kinematic
-        # reconstruction above relies on a body-z-up DCM that disagrees
-        # with the body-z-down convention assumed by the 3D viewer
-        # (`y_three = -pos[2]`), so for non-trivial alpha the visual
-        # vertical motion would not match the true altitude trajectory.
+        # Keep histories z-up even when altitude is integrated by the ODE.
+        # The web exporter converts to the viewer's z-down convention.
         if self.track_altitude and next_state.size >= 16:
             h_init = float(self.model.x_history[0].reshape(-1)[14])
             h_now = float(next_state[14])
-            new_pos[2] = h_init - h_now
+            new_pos[2] = h_now - h_init
 
         self.position_history = np.vstack([self.position_history, new_pos[None, :]])
         self.attitude_history = np.vstack(

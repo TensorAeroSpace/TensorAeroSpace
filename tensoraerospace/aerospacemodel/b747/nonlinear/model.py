@@ -70,6 +70,10 @@ class NonlinearB747(NonlinearAircraftAnalysis, ModelBase):
             raise ValueError(
                 f"x0 must have 12 elements (see initial.py); got {x0_arr.size}"
             )
+        if not np.isfinite(x0_arr).all() or not np.isfinite(t0):
+            raise ValueError("Initial state and time must be finite")
+        if not np.isfinite(dt) or dt <= 0:
+            raise ValueError("dt must be finite and positive")
         super().__init__(x0_arr, selected_state_output, t0, dt)
         self.action_space_length = len(_CONTROL_LIST)
         self.param: B747Parameters = default_parameters(config)
@@ -195,10 +199,21 @@ class NonlinearB747(NonlinearAircraftAnalysis, ModelBase):
             raise ValueError("dt and integral_scale must be positive")
         obs = self.current_state
         speed = np.linalg.norm(obs[:3])
-        obs[1] = speed * np.sin(np.deg2rad(state[0]))
-        obs[:3] *= speed / np.linalg.norm(obs[:3])
+        if speed == 0.0 or abs(state[0]) > 90.0:
+            raise ValueError("Expected nonzero speed and sideslip in [-90, 90] degrees")
+        # Preserve both airspeed and angle of attack when imposing sideslip.
+        alpha = np.arctan2(obs[2], obs[0])
+        beta = np.deg2rad(state[0])
+        longitudinal = speed * np.cos(beta)
+        obs[:3] = (
+            longitudinal * np.cos(alpha),
+            speed * np.sin(beta),
+            longitudinal * np.sin(alpha),
+        )
         obs[[3, 5, 6, 8]] = np.deg2rad(state[1:5])
         control = np.array(trim_action, dtype=float, copy=True)
+        if control.shape != (4,) or not np.isfinite(control).all():
+            raise ValueError("Expected a finite four-component trim action")
         control[1:3] = np.deg2rad(action)
         nxt = self._step_fn(
             lambda x, u, t, params: self.dynamics(x, u, time=t),
@@ -239,6 +254,18 @@ class NonlinearB747(NonlinearAircraftAnalysis, ModelBase):
         )
         return A, B
 
+    def restart(self) -> None:
+        """Replay the configured damage schedule from the initial time."""
+        super().restart()
+        self.damage_events_log.clear()
+        self.last_damage_events.clear()
+        self._damage_time = -np.inf
+        if self.damage_manager is not None:
+            self.damage_manager.reset()
+            self.damage_state = self.damage_manager.state
+            self.param.damage_state = self.damage_state
+            self._apply_damage_at(self.t0)
+
     def _apply_damage_at(self, time):
         """Apply newly reached damage events and record them before the next interval."""
         if self.damage_manager is None:
@@ -272,6 +299,8 @@ class NonlinearB747(NonlinearAircraftAnalysis, ModelBase):
         the selected output-state column or the full state column.
         """
         u_arr = np.asarray(u, dtype=np.float64).reshape(-1)
+        if not np.isfinite(u_arr).all():
+            raise ValueError("Control commands must be finite")
         if u_arr.size != self.action_space_length:
             raise ValueError(
                 f"control vector size mismatch: got {u_arr.size}, "

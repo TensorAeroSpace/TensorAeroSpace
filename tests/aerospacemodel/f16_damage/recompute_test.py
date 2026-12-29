@@ -173,7 +173,10 @@ def test_apply_to_params_updates_in_place(geo, healthy):
     apply_to_params(p, geo, healthy)
     assert p.m < base_m
     assert p.S < 27.87  # baseline S
-    assert p.rcgx == pytest.approx(-0.05 * p.bA, rel=1e-9)
+    # The aerodynamic moment arm follows the change of mass centroid.
+    tip = geo.section("left_tip")
+    dx = tip.mass * (geo.center_of_mass()[0] - tip.cg_local[0]) / (base_m - tip.mass)
+    assert p.rcgx == pytest.approx(-0.05 * p.bA - dx, rel=1e-9)
 
 
 def test_apply_to_params_healthy_is_idempotent(geo, healthy):

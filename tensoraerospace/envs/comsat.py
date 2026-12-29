@@ -14,6 +14,7 @@ from gymnasium import spaces
 
 from tensoraerospace.aerospacemodel import ComSat
 from tensoraerospace.envs._rendering import telemetry_render, validate_render_mode
+from tensoraerospace.envs.utils import tracking_reward
 
 
 class ComSatEnv(gym.Env):
@@ -64,6 +65,8 @@ class ComSatEnv(gym.Env):
             else ["rho", "rho_dot", "theta_dot"]
         )
         self.selected_state_output = self.output_space
+        if not self.output_space:
+            raise ValueError("output_space must contain at least one state")
         self.reference_signal = reference_signal
         if reward_func:
             self.reward_func = reward_func
@@ -78,8 +81,7 @@ class ComSatEnv(gym.Env):
             t0=0,
         )
         self.indices_tracking_states = [
-            self.state_space.index(self.tracking_states[i])
-            for i in range(len(self.tracking_states))
+            self.model.selected_states.index(name) for name in self.tracking_states
         ]
 
         self.ref_signal = reference_signal
@@ -94,7 +96,7 @@ class ComSatEnv(gym.Env):
         self.observation_space = spaces.Box(
             low=-np.inf,
             high=np.inf,
-            shape=(len(self.state_space),),
+            shape=(len(self.output_space),),
             dtype=np.float32,
         )
 
@@ -111,8 +113,7 @@ class ComSatEnv(gym.Env):
     @staticmethod
     def reward(state, ref_signal, ts):
         """Compute tracking reward (negative absolute error)."""
-        ts_safe = int(np.clip(ts, 0, ref_signal.shape[1] - 1))
-        return -float(np.abs(state[0] - ref_signal[:, ts_safe]).item())
+        return tracking_reward(state, ref_signal, ts)
 
     def step(self, action: np.ndarray):
         """Run one environment step (Gymnasium API)."""
@@ -120,7 +121,7 @@ class ComSatEnv(gym.Env):
         next_state = self.model.run_step(action)
         self.current_step += 1
         reward = self.reward_func(
-            next_state[self.indices_tracking_states],
+            np.asarray(self.model.xt).reshape(-1, 1)[self.indices_tracking_states],
             self.reference_signal,
             self.current_step,
         )

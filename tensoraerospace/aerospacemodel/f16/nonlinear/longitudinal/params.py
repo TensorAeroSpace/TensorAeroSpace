@@ -9,29 +9,22 @@ import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from .._parameters import FlightParameters, _isa_dynamic_pressure
+
 if TYPE_CHECKING:
     from ..damage.geometry import BaseGeometry
     from ..damage.state import DamageState
 
-_L = 0.0065
-_R = 287.0531
-_T0 = 288.15
-_RHO0 = 1.225
-
-
-def _isa_dynamic_pressure(altitude_m: float, velocity_mps: float, g: float) -> float:
-    T = _T0 - _L * altitude_m
-    rho = _RHO0 * (T / _T0) ** (g / (_L * _R) - 1.0)
-    return float(0.5 * rho * velocity_mps**2)
-
 
 @dataclass
-class F16LongParameters:
+class F16LongParameters(FlightParameters):
     m: float = 9295.44
     S: float = 27.87
     bA: float = 3.45
     Jz: float = 75673.6
     rcgx: float = field(init=False)
+    rcgy: float = field(init=False, default=0.0)
+    rcgz: float = field(init=False, default=0.0)
     Tstab: float = 0.03
     Xistab: float = 0.707
     maxabsstab: float = field(default_factory=lambda: math.radians(25))

@@ -36,3 +36,23 @@ def test_unwind_uses_saturated_bound_with_asymmetric_limits():
     pid.integral = 0
     assert pid.select_action(0.5, 0) == pytest.approx(1)
     assert pid.integral == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize(
+    "field", ["setpoint", "measurement", "measurement_rate", "applied_output"]
+)
+def test_invalid_sample_cannot_poison_pid_history(field):
+    pid = PID(dt=0.1, rate_limit=1.0)
+    pid.select_action(1.0, 0.5)
+    before = vars(pid).copy()
+    inputs = dict(setpoint=1.0, measurement=0.5)
+    inputs[field] = np.nan
+    with pytest.raises(ValueError, match="finite"):
+        pid.select_action(**inputs)
+    assert vars(pid) == before
+
+
+@pytest.mark.parametrize("dt", [-1.0, 0.0, np.inf, np.nan])
+def test_pid_invalid_sampling_period(dt):
+    with pytest.raises(ValueError, match="dt"):
+        PID(dt=dt)

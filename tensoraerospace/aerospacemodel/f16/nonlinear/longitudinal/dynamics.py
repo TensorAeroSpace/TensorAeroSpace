@@ -43,6 +43,14 @@ def f16_ode_long(
 
     Ry = Y
     MRz = Mz + p.rcgx * Ry
+    if p.rcgy:
+        # A vertical CG displacement gives drag a pitching arm as well.
+        from ..angular.aero import get_cx
+
+        cx = get_cx(alpha, 0.0, stab, p.lef, wz, p.V, p.bA, p.sb)
+        if damage_state is not None and damage_geo is not None:
+            cx += _ac.delta_cx(alpha, 0.0, damage_geo, damage_state)
+        MRz += p.rcgy * p.q * p.S * cx
 
     dwz = MRz / p.Jz
     dalpha = wz - (Ry - p.m * p.g) / (p.m * p.V)

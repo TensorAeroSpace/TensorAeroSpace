@@ -107,3 +107,27 @@ def test_longitudinal_initial_pitch_applied():
         initial_pitch=np.pi / 6,
     )
     np.testing.assert_allclose(att[:, 1], np.pi / 6)
+
+
+def test_aoa_equal_to_pitch_means_level_flight():
+    state = np.tile(_state_6dof(alpha=0.1, theta=0.1), (2, 1))
+    pos = reconstruct_position_6dof(state, airspeed=120.0, dt=1.0)
+    long_pos, _ = reconstruct_position_longitudinal(
+        state[:, :2], airspeed=120.0, dt=1.0, initial_pitch=0.1
+    )
+    for history in (pos, long_pos):
+        np.testing.assert_allclose(history[1], [120, 0, 0], atol=1e-12)
+
+
+def test_reconstructed_climb_matches_angular_ode():
+    from tensoraerospace.aerospacemodel.f16.nonlinear.angular.dynamics import (
+        f16_ode_6dof,
+    )
+    from tensoraerospace.aerospacemodel.f16.nonlinear.angular.params import (
+        F16AngularParameters,
+    )
+
+    x = np.r_[_state_6dof(alpha=0.12, beta=0.07, gamma=0.4, theta=0.3), 3000.0, 120.0]
+    dh = f16_ode_6dof(x, np.zeros(3), 0.0, F16AngularParameters())[14]
+    pos = reconstruct_position_6dof(np.tile(x, (2, 1)), airspeed=x[15], dt=1.0)
+    assert pos[1, 2] == pytest.approx(dh)

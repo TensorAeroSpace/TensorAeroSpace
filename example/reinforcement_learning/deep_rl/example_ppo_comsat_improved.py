@@ -192,6 +192,12 @@ if __name__ == "__main__":
     test_random_policy(env, num_episodes=3)
 
     # Optionally train PPO
-    user_input = input("\nDo you want to train a PPO agent? (y/n): ")
+    import sys
+
+    user_input = (
+        input("\nDo you want to train a PPO agent? (y/n): ")
+        if sys.stdin.isatty()
+        else "n"
+    )
     if user_input.lower() == "y":
         train_ppo_comsat()

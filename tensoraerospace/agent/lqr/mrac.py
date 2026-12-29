@@ -3,9 +3,9 @@
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.linalg import solve_discrete_lyapunov
 
 from . import LQRAgent
+from ._lyapunov import lyapunov_matrix
 
 
 @dataclass
@@ -56,9 +56,7 @@ class LQRMRACAgent:
         self.n_state = self.A.shape[0]
         self.n_control = self.B.shape[1]
         self.reference_dynamics: np.ndarray = self.A - self.B @ self.K
-        self.P = solve_discrete_lyapunov(
-            self.reference_dynamics.T, np.eye(self.n_state)
-        )
+        self.P = lyapunov_matrix(self.reference_dynamics)
         self.theta = np.zeros((self.n_state + 1, self.n_control))
         self.reference_state = np.zeros(self.n_state)
         self._last_error = np.zeros(self.n_state)
@@ -111,12 +109,13 @@ class LQRMRACAgent:
 
     def reset(self, state=None):
         """Reset adaptation and optionally initialize the reference state."""
-        self.theta.fill(0.0)
-        self.reference_state = (
+        initial = (
             np.zeros(self.n_state)
             if state is None
             else self._vector(state, "state").copy()
         )
+        self.theta.fill(0.0)
+        self.reference_state = initial
         self._last_error.fill(0.0)
         self._last_adaptive.fill(0.0)
 

@@ -237,3 +237,81 @@ def test_critic_cycle_keeps_actor_fixed(agent_factory, design):
         not torch.equal(old, new)
         for old, new in zip(before_critic, agent.critic.parameters())
     )
+
+
+@pytest.mark.parametrize("design", ["dhp", "gdhp", "addhp", "adgdhp"])
+def test_costate_bootstraps_only_across_time_limits(agent_factory, design, monkeypatch):
+    """Terminal derivative targets must be independent of future cost."""
+    original = torch.nn.functional.mse_loss
+    targets = []
+
+    def capture(prediction, target, **kwargs):
+        targets.append(target.detach().clone().reshape(-1))
+        return original(prediction, target, **kwargs)
+
+    monkeypatch.setattr(torch.nn.functional, "mse_loss", capture)
+
+    def one_transition(gamma, truncated):
+        env = LinearTrackingEnv(truncated=truncated)
+        step = env.step
+
+        def finish(action):
+            obs, reward, _, _, info = step(action)
+            return obs, reward, not truncated, truncated, info
+
+        env.step = finish
+        agent = agent_factory(design=design, gamma=gamma, env=env)
+        targets.clear()
+        agent.train(num_episodes=1)
+        return torch.cat(targets)
+
+    immediate = one_transition(0.0, False)
+    torch.testing.assert_close(one_transition(0.9, False), immediate)
+    assert not torch.allclose(one_transition(0.9, True), immediate)
+
+
+@pytest.mark.parametrize("design", ["addhp", "adgdhp"])
+def test_pid_lookahead_preserves_actual_history(agent_factory, design):
+    agent = agent_factory(design=design, dhp_baseline_type="pid", dhp_baseline_ki=0.1)
+    agent.train(num_episodes=1, max_steps=2)
+    env = agent.env
+    errors = [(obs[4] - obs[3]) / env.max_pitch_rad for obs, _ in env.records]
+    assert agent._dhp_pid.integral == pytest.approx(sum(errors) * env.dt)
+    assert agent._dhp_pid.prev_measurement == pytest.approx(
+        env.records[-1][0][3] / env.max_pitch_rad
+    )
+
+
+@pytest.mark.parametrize("design", ["adhdp", "ddpg"])
+def test_short_adp_training_uses_final_observation_and_logs_metrics(
+    agent_factory, design, monkeypatch
+):
+    env = LinearTrackingEnv()
+    buf = np.ones(6, np.float32)
+
+    def advance(action):
+        buf[:] = -50
+        return buf, 0.0, False, True, {"final_observation": np.full(6, 2.0)}
+
+    env.reset = lambda: (buf, {})
+    env.step = advance
+    agent = agent_factory(
+        env=env,
+        design=design,
+        dhp_use_baseline=False,
+        log_every_updates=500,
+        use_replay=False,
+        use_target_networks=False,
+    )
+    seen = []
+
+    def capture(**kwargs):
+        seen.append((kwargs["obs_b"], kwargs["next_obs_b"], kwargs["done_bootstrap_b"]))
+        return 0.0, 0.0
+
+    monkeypatch.setattr(agent, "_td_update_batch", capture)
+    agent.train(num_episodes=1)
+    state, following, terminal = seen[0]
+    np.testing.assert_array_equal(state, np.ones((1, 6)))
+    np.testing.assert_array_equal(following, np.full((1, 6), 2.0))
+    assert not terminal.item()

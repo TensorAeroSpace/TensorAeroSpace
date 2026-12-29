@@ -41,3 +41,20 @@ def test_viewer_uses_real_altitude_when_available():
     # Viewer JS must reference the altitude_m channel
     assert "traj.altitude_m" in html
     assert "traj.airspeed_mps" in html
+
+
+def test_export_converts_z_up_history_without_modifying_it():
+    from tensoraerospace.visualization.three_d import build_flight_log
+
+    env = _make_altitude_env()
+    before = env.position_history.copy()
+    log = build_flight_log(env)
+    relative = (
+        np.asarray(log["trajectory"]["altitude_m"]) - log["trajectory"]["altitude_m"][0]
+    )
+    assert np.max(abs(relative)) > 0
+    np.testing.assert_allclose(before[:, 2], relative)
+    np.testing.assert_array_equal(env.position_history, before)
+    np.testing.assert_allclose(
+        np.asarray(log["trajectory"]["position"])[:, 2], -relative
+    )

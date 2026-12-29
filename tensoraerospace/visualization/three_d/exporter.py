@@ -43,7 +43,7 @@ def build_flight_log(env) -> dict[str, Any]:
     if env.model is None:
         raise ValueError("env.model is None — call env.reset() first")
 
-    pos = np.asarray(env.position_history, dtype=np.float64)
+    pos = np.array(env.position_history, dtype=np.float64, copy=True)
     att = np.asarray(env.attitude_history, dtype=np.float64)
     t = np.asarray(env.time_history, dtype=np.float64)
     if pos.shape[1] != 3 or att.shape[1] != 3:
@@ -56,6 +56,9 @@ def build_flight_log(env) -> dict[str, Any]:
             "position_history, attitude_history, time_history must have the "
             "same length"
         )
+
+    # The viewer consumes north/east/down. Plotly histories are z-up.
+    pos[:, 2] *= -1
 
     # Pull per-step state channels from the underlying angular model (14-state)
     # x_history is a list of (14, 1) ndarrays, one per step (incl. initial)

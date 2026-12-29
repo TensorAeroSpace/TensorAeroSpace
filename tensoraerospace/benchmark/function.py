@@ -58,6 +58,14 @@ def find_longest_repeating_series(numbers: list):
     return longest_series
 
 
+def _falling_step(reference: np.ndarray, signal_val: float) -> bool:
+    """Infer direction even if the recording starts after the command changed."""
+    initial = reference[0] if reference[0] != reference[-1] else signal_val
+    if initial == reference[-1]:
+        return bool(reference[-1] < 0)
+    return bool(reference[-1] < initial)
+
+
 def find_step_function(
     control_signal: np.ndarray, system_signal: np.ndarray, signal_val: float = 0
 ) -> Tuple[np.ndarray, np.ndarray]:
@@ -75,12 +83,18 @@ def find_step_function(
     Returns:
         Tuple[numpy.ndarray, numpy.ndarray]: Tuple of two arrays: updated control signal and system signal.
     """
+    control_signal = np.asarray(control_signal, dtype=float)
+    system_signal = np.asarray(system_signal, dtype=float)
+    if control_signal.ndim != 1 or system_signal.ndim != 1:
+        raise ValueError("Expected one-dimensional signals")
     if len(control_signal) != len(system_signal):
         raise ValueError(
             "Arrays control_signal and system_signal must have the same length."
         )
 
-    falling = len(control_signal) > 0 and control_signal[-1] < control_signal[0]
+    if not len(control_signal):
+        return control_signal, system_signal
+    falling = _falling_step(control_signal, signal_val)
     crossed = control_signal < signal_val if falling else control_signal > signal_val
     indices = np.where(crossed)[0]
     if len(indices) == 0:
@@ -327,7 +341,7 @@ def integral_absolute_error(
     Returns:
         float: IAE value, computed as dt * sum(abs(r - y)) (rectangle rule).
     """
-    error = control_signal - system_signal
+    error = np.subtract(control_signal, system_signal, dtype=float)
     return float(np.sum(np.abs(error)) * dt)
 
 
@@ -344,7 +358,7 @@ def integral_squared_error(
     Returns:
         float: ISE value, computed as dt * sum((r - y)**2) (rectangle rule).
     """
-    error = control_signal - system_signal
+    error = np.subtract(control_signal, system_signal, dtype=float)
     return float(np.sum(error**2) * dt)
 
 
@@ -361,7 +375,7 @@ def integral_time_absolute_error(
     Returns:
         float: ITAE value, computed as dt * sum(t * abs(r - y)) (rectangle rule).
     """
-    error = np.abs(control_signal - system_signal)
+    error = np.abs(np.subtract(control_signal, system_signal, dtype=float))
     time_weights = np.arange(len(error)) * dt
     return float(np.sum(time_weights * error) * dt)
 
@@ -369,25 +383,20 @@ def integral_time_absolute_error(
 def oscillation_count(system_signal: np.ndarray, threshold: float = 0.01) -> int:
     """Estimate number of oscillations in the transient response.
 
-    The function counts peaks and valleys above ``threshold`` and estimates the
-    number of full oscillation cycles.
+    A complete cycle needs a peak and a valley. Measure their prominence
+    relative to the surrounding signal so a constant offset has no effect.
 
     Args:
         system_signal: System response signal.
-        threshold: Minimum peak magnitude to be considered. Defaults to ``0.01``.
+        threshold: Minimum prominence of each extremum in signal units.
 
     Returns:
         int: Estimated oscillation count.
     """
-    # Находим пики и впадины
-    peaks, _ = find_peaks(system_signal, height=threshold)
-    valleys, _ = find_peaks(-system_signal, height=threshold)
-
-    # Общее количество экстремумов
-    extrema = len(peaks) + len(valleys)
-
-    # Количество полных колебаний (пара пик-впадина)
-    return extrema // 2
+    signal = np.asarray(system_signal, dtype=float)
+    peaks, _ = find_peaks(signal, prominence=threshold)
+    valleys, _ = find_peaks(-signal, prominence=threshold)
+    return min(len(peaks), len(valleys))
 
 
 def steady_state_value(control_signal: np.ndarray, percentage: float = 0.1) -> float:

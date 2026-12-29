@@ -95,14 +95,15 @@ def test_episode_chunks_match_one_training_call(tmp_path, vector):
     ]
     assert steps == ([14, 14, 28, 28, 42, 42] if vector else [7, 14, 21])
     assert agents[1].total_env_steps == (42 if vector else 21)
-    assert agents[1].total_updates == (20 if vector else 16)
+    # Scalar training updates before collection once the first batch is ready.
+    assert agents[1].total_updates == (20 if vector else 21 - 4)
 
 
 def test_best_reward_does_not_depend_on_saving(tmp_path):
     agent = make_agent(tmp_path)
     result = agent.train(num_episodes=2, verbose=False)
     assert result["best_reward"] == max(result["episode_rewards"])
-    assert result["updates"] == 9
+    assert result["updates"] == 14 - agent.batch_size
     result2 = agent.train(verbose=False)
     assert result2["updates"] == 7
 
@@ -126,7 +127,7 @@ def test_checkpoint_restores_training_counters_and_policy_lr(tmp_path, gradients
         restored = SAC.from_pretrained(str(folder), load_gradients=gradients)
     try:
         assert restored.policy_optim.param_groups[0]["lr"] == 1e-5
-        assert restored.total_updates == 9
+        assert restored.total_updates == 14 - agent.batch_size
         assert restored.total_env_steps == 14
         assert restored._last_env_step == 14
     finally:

@@ -12,6 +12,8 @@ import gymnasium as gym
 import numpy as np
 from scipy.signal import cont2discrete
 
+from tensoraerospace.utils import _sample_position
+
 from .metrics import TrialRejected
 
 _KINDS = {
@@ -84,7 +86,7 @@ class ExperimentEnvironment:
         if (
             not np.isfinite(self.dt)
             or self.dt <= 0
-            or not np.isclose(duration / self.dt, round(duration / self.dt))
+            or not _sample_position(duration, self.dt).is_integer()
         ):
             raise ValueError(
                 "Positive finite dt and duration must give an integer number of steps"
@@ -384,7 +386,12 @@ class PhysicalEnvironment:
         """
         full_state = np.asarray(self.model.current_state).reshape(-1).copy()
         rows = [self.model.list_state.index(n) for n in self.names]
-        parameters = copy.deepcopy(self.model.param)
+        # A t=0 event may already have changed mass, inertia and geometry
+        # in the live parameters before reset returns.
+        manager = getattr(self.env, "damage_manager", None)
+        parameters = copy.deepcopy(
+            self.model.param if manager is None else manager.nominal_parameters
+        )
         if hasattr(parameters, "damage_state"):
             parameters.damage_state = None
         if hasattr(parameters, "damage_geometry"):

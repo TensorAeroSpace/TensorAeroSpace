@@ -147,3 +147,24 @@ def test_telemetry_keeps_completed_steps_if_plant_fails(monkeypatch):
         example.rollout(cfg, example.INTEGRAL_TUNING, fault=True, telemetry=rows)
     assert len(rows) == 2
     np.testing.assert_array_equal(np.asarray(rows)[:, 0], [0.02, 0.04])
+
+
+def test_integral_critic_limits_relative_cost_and_preserves_common_offset():
+    _, agent, _ = example.make_agent(example.baseline.Experiment(), example.Tuning())
+    candidate = np.diag([1e4, -500.0, 0.1, 0.0])
+    prior = agent.P.copy()
+    result = example.bounded_integral_critic(candidate, prior, 0.10)
+    np.testing.assert_allclose(result @ [0, 1, 0, 1], 0, atol=1e-12)
+    assert np.linalg.eigvalsh(result - 0.9 * prior).min() > -1e-10
+    assert np.linalg.eigvalsh(1.1 * prior - result).min() > -1e-10
+    np.testing.assert_array_equal(agent.P, prior)
+
+
+def test_integral_agent_holds_trim_beyond_first_critic_windows():
+    # The unrestricted fit used to reverse integral feedback at step 379,
+    # leaving the flight envelope at step 417 even without a fault.
+    cfg = example.baseline.Experiment(duration=12.0, fault_time=6.0)
+    trace, stats = example.rollout(cfg, example.INTEGRAL_TUNING, fault=False)
+    assert trace.shape[0] == cfg.steps
+    assert np.max(np.abs(trace[:, 2])) < 1.0
+    assert stats["critic_change_after_event"] > 0.0

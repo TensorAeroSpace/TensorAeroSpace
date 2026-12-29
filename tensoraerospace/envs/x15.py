@@ -14,6 +14,7 @@ import numpy as np
 from gymnasium import spaces
 
 from tensoraerospace.aerospacemodel import LongitudinalX15
+from tensoraerospace.envs.utils import tracking_reward
 
 
 class LinearLongitudinalX15(gym.Env):
@@ -63,6 +64,8 @@ class LinearLongitudinalX15(gym.Env):
         self.control_space = control_space if control_space is not None else ["ele"]
         self.output_space = output_space if output_space is not None else ["theta", "q"]
         self.selected_state_output = self.output_space
+        if not self.output_space:
+            raise ValueError("output_space must contain at least one state")
         self.reference_signal = reference_signal
         if reward_func:
             self.reward_func = reward_func
@@ -77,8 +80,7 @@ class LinearLongitudinalX15(gym.Env):
             t0=0,
         )
         self.indices_tracking_states = [
-            self.state_space.index(self.tracking_states[i])
-            for i in range(len(self.tracking_states))
+            self.model.selected_states.index(name) for name in self.tracking_states
         ]
 
         self.ref_signal = reference_signal
@@ -90,7 +92,7 @@ class LinearLongitudinalX15(gym.Env):
         self.observation_space = spaces.Box(
             low=-np.inf,
             high=np.inf,
-            shape=(len(self.state_space),),
+            shape=(len(self.output_space),),
             dtype=np.float32,
         )
 
@@ -113,8 +115,7 @@ class LinearLongitudinalX15(gym.Env):
         Returns:
             reward (float): Control performance evaluation.
         """
-        ts_safe = int(np.clip(ts, 0, ref_signal.shape[1] - 1))
-        return -float(np.abs(state[0] - ref_signal[:, ts_safe]).item())
+        return tracking_reward(state, ref_signal, ts)
 
     def step(self, action: np.ndarray):
         """Execute a simulation step.
@@ -126,14 +127,15 @@ class LinearLongitudinalX15(gym.Env):
         Returns:
             next_state (np.ndarray): Next state of the control object.
             reward (np.ndarray): Evaluation of control algorithm actions.
-            done (bool): Simulation status, whether completed or not.
+            terminated (bool): False for a fixed simulation horizon.
+            truncated (bool): Whether the time horizon was reached.
             logging (any): Additional information (not used).
         """
         self.current_step += 1
         action = np.asarray(action).reshape(-1)
         next_state = self.model.run_step(action)
         reward = self.reward_func(
-            next_state[self.indices_tracking_states],
+            np.asarray(self.model.xt).reshape(-1, 1)[self.indices_tracking_states],
             self.reference_signal,
             self.current_step,
         )
@@ -142,8 +144,8 @@ class LinearLongitudinalX15(gym.Env):
         return (
             np.asarray(next_state).reshape(-1).astype(np.float32),
             reward,
-            self.done,
             False,
+            self.done,
             info,
         )
 

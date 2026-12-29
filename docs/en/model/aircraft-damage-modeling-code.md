@@ -159,7 +159,8 @@ through a single hook:
 # inside f16_ode_6dof
 cy = get_cy(...) + delta_cy(α, β, geo, damage_state)
 mx = get_mx(...) + delta_mx(α, β, geo, damage_state)
-# ... etc for cx, cz, my, mz
+my = get_my(...) - delta_mz(α, β, geo, damage_state)
+mz = get_mz(...) + delta_my(α, β, geo, damage_state)
 ```
 
 Actuator commands also pass through `apply_control_failures(u, state)`
@@ -188,20 +189,12 @@ for a walkthrough.
 
 ### Worked example — wing tip loss in flight
 
-`example/failure_demos/f16_damage_dogfight_demo.py` runs the angular F-16 with
-`damage_profile=WING_STRIKE_LEFT_TIP` (full loss of `left_tip` at
-t = 10 s). With zero stick command, the trajectory shows the asymmetry
-clearly — pre-damage the aircraft holds straight-and-level; post-damage
-a roll moment develops and `ω_x` grows to several deg/s within seconds.
+In `scripts/generate_damage_docs_plots.py`, both runs start from the same
+state with zero commands. In one run the aircraft loses its left wing tip
+at 10 s (`WING_STRIKE_LEFT_TIP`). The roll rate, pitch rate and angle of
+attack then diverge between runs.
 
-![Healthy vs damaged trajectory under zero command](img/damage_demo_trajectory.png)
-
-The roll-rate `ω_x` panel is the most direct demonstration: in the healthy
-run it stays at zero, but after t = 10 s the damaged run accelerates —
-this is exactly the moment imbalance produced by `delta_mx` in the
-strip-theory layer. Pitch-rate `ω_z` and elevator stay in their pre-damage
-ranges because the loss is not coupled to the pitch axis. The α channel
-shows a small drift as the lift coefficient decreases.
+![Healthy and damaged trajectories under zero command](img/damage_demo_trajectory.png)
 
 ## Built-in scenarios
 

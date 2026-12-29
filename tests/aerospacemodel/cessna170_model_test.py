@@ -78,3 +78,42 @@ def test_cessna170_selected_state_output_returns_subset():
     )
     y = m.run_step([0.0, 0.5])
     assert y.shape == (2,)
+
+
+@pytest.mark.parametrize("vertical_speed", [4.0, -4.0])
+def test_cessna_pure_lift_does_no_work(vertical_speed):
+    x = np.array([40.0, vertical_speed, 0.0, 0.0])
+    model = LongitudinalCessna170(
+        x, 10, dt=0.01, aero_params={"g": 0.0, "CD0": 0.0, "k_ind": 0.0}
+    )
+    after = model.run_step([0.0, 0.0])
+    acceleration = (after[:2] - x[:2]) / model.dt
+    assert acceleration @ x[:2] == pytest.approx(0.0, abs=1.0e-9)
+
+
+def test_cessna_history_lengths():
+    model = LongitudinalCessna170([40.0, 4.0, 0.0, 0.0], 10)
+    model.run_step([0.1, 0.2])
+    np.testing.assert_allclose(model.get_control("ele"), [0.1])
+    np.testing.assert_allclose(model.get_state("u"), [40.0])
+
+
+def test_cessna_history_after_restart():
+    model = LongitudinalCessna170([40.0, 4.0, 0.0, 0.0], 10)
+    model.run_step([0.1, 0.2])
+    model.restart()
+    model.run_step([0.1, 0.2])
+    np.testing.assert_allclose(model.get_state("u"), [40.0])
+
+
+def test_drag_alone_removes_kinetic_energy_along_the_velocity():
+    x = np.array([40.0, 4.0, 0.0, 0.0])
+    model = LongitudinalCessna170(
+        x, 10, aero_params={"g": 0.0, "CL0": 0.0, "CL_alpha": 0.0}
+    )
+    p = model.get_param()
+    acceleration = (model.run_step([0, 0])[:2] - x[:2]) / model.dt
+    expected = (
+        -0.5 * p["rho"] * p["S"] * p["CD0"] * np.linalg.norm(x[:2]) * x[:2] / p["m"]
+    )
+    np.testing.assert_allclose(acceleration, expected)

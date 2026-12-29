@@ -14,6 +14,7 @@ import numpy as np
 from gymnasium import spaces
 
 from tensoraerospace.aerospacemodel import MissileModel
+from tensoraerospace.envs.utils import tracking_reward
 
 
 class LinearLongitudinalMissileModel(gym.Env):
@@ -46,15 +47,18 @@ class LinearLongitudinalMissileModel(gym.Env):
         self.max_action_value = 25.0
         self.initial_state = initial_state
         self.number_time_steps = number_time_steps
-        self.selected_state_output = (
-            output_space if output_space is not None else ["theta", "q"]
-        )
         self.tracking_states = (
             tracking_states if tracking_states is not None else ["theta", "q"]
         )
         self.state_space = state_space if state_space is not None else ["theta", "q"]
         self.control_space = control_space if control_space is not None else ["stab"]
-        self.output_space = output_space if output_space is not None else ["theta", "q"]
+        # Historically the default observation contains the full missile state.
+        self.output_space = (
+            output_space if output_space is not None else ["u", "w", "q", "theta"]
+        )
+        self.selected_state_output = self.output_space
+        if not self.output_space:
+            raise ValueError("output_space must contain at least one state")
         self.reference_signal = reference_signal
         if reward_func:
             self.reward_func = reward_func
@@ -65,12 +69,11 @@ class LinearLongitudinalMissileModel(gym.Env):
         self.model = MissileModel(
             initial_state,
             number_time_steps=number_time_steps,
-            selected_state_output=None,
+            selected_state_output=self.output_space,
             t0=0,
         )
         self.indices_tracking_states = [
-            self.state_space.index(self.tracking_states[i])
-            for i in range(len(self.tracking_states))
+            self.model.selected_states.index(name) for name in self.tracking_states
         ]
 
         self.ref_signal = reference_signal
@@ -85,7 +88,7 @@ class LinearLongitudinalMissileModel(gym.Env):
         self.observation_space = spaces.Box(
             low=-np.inf,
             high=np.inf,
-            shape=(len(self.state_space),),
+            shape=(len(self.output_space),),
             dtype=np.float32,
         )
 
@@ -108,8 +111,7 @@ class LinearLongitudinalMissileModel(gym.Env):
         Returns:
             reward (float): Control performance evaluation.
         """
-        ts_safe = int(np.clip(ts, 0, ref_signal.shape[1] - 1))
-        return -float(np.abs(state[0] - ref_signal[:, ts_safe]).item())
+        return tracking_reward(state, ref_signal, ts)
 
     def step(self, action: np.ndarray):
         """Execute a simulation step.
@@ -121,7 +123,8 @@ class LinearLongitudinalMissileModel(gym.Env):
         Returns:
             next_state (np.ndarray): Next state of the control object.
             reward (np.ndarray): Evaluation of control algorithm actions.
-            done (bool): Simulation status, whether completed or not.
+            terminated (bool): False for a fixed simulation horizon.
+            truncated (bool): Whether the time horizon was reached.
             logging (any): Additional information (not used).
         """
         action = np.asarray(action).reshape(-1)
@@ -129,7 +132,7 @@ class LinearLongitudinalMissileModel(gym.Env):
         self.current_step += 1
         next_state = self.model.run_step(action)
         reward = self.reward_func(
-            next_state[self.indices_tracking_states],
+            np.asarray(self.model.xt).reshape(-1, 1)[self.indices_tracking_states],
             self.reference_signal,
             self.current_step,
         )
@@ -139,8 +142,8 @@ class LinearLongitudinalMissileModel(gym.Env):
         return (
             np.asarray(next_state).reshape(-1).astype(np.float32),
             reward,
-            self.done,
             False,
+            self.done,
             info,
         )
 
@@ -159,7 +162,7 @@ class LinearLongitudinalMissileModel(gym.Env):
         self.model = MissileModel(
             self.initial_state,
             number_time_steps=self.number_time_steps,
-            selected_state_output=None,
+            selected_state_output=self.output_space,
         )
         info = self._get_info()
 

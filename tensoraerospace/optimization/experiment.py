@@ -9,6 +9,8 @@ from typing import Any
 import numpy as np
 import optuna
 
+from tensoraerospace.utils import _at_or_after, _sample_position
+
 from .control import ControlOptimizer, _random_state, _seeds
 from .metrics import StepResponseMetric, TrialRejected
 from .samplers import make_sampler
@@ -54,12 +56,7 @@ class Step:
             if self.unit != native_unit:
                 factor = np.pi / 180 if self.unit == "deg" else 180 / np.pi
         baseline = initial if self.initial is None else self.initial * factor
-        return (
-            baseline
-            + ((time >= self.at) | np.isclose(time, self.at, rtol=1e-12, atol=1e-12))
-            * self.amplitude
-            * factor
-        )
+        return baseline + _at_or_after(time, self.at) * self.amplitude * factor
 
 
 @dataclass
@@ -267,9 +264,8 @@ class ControllerTuner:
         )
         self.time = np.arange(self.environment.steps + 1) * self.environment.dt
         for step in self.reference.values():
-            if step.at >= self.duration or not np.isclose(
-                step.at / self.environment.dt, round(step.at / self.environment.dt)
-            ):
+            position = _sample_position(step.at, self.environment.dt)
+            if not position.is_integer() or not 0 < position < self.environment.steps:
                 raise ValueError("Step times must align with dt and precede duration")
         validate_controller(self)
         self._configure_search_space(search_space)

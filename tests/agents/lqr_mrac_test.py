@@ -109,3 +109,16 @@ def test_invalid_state_is_rejected():
         agent.predict([1.0, 2.0])
     with pytest.raises(ValueError, match="next_state"):
         agent.update([1.0], [np.nan])
+
+
+def test_rejected_reset_preserves_learned_parameters_and_reference():
+    agent = make_agent()
+    agent.update([1.0], [2.0], reference=[0.1])
+    theta = agent.theta.copy()
+    reference = agent.reference_state.copy()
+    command = agent.predict([0.3])
+    with pytest.raises(ValueError, match="state"):
+        agent.reset([np.nan])
+    np.testing.assert_array_equal(agent.theta, theta)
+    np.testing.assert_array_equal(agent.reference_state, reference)
+    np.testing.assert_array_equal(agent.predict([0.3]), command)

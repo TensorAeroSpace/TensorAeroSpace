@@ -281,7 +281,9 @@ def test_etdhp_load_from_hub_forwards_exploration_callback(tmp_path, monkeypatch
     import sys
     import types
 
-    callback = lambda time_sec: np.array([time_sec * 0.01])
+    def callback(time_sec):
+        return np.array([time_sec * 0.01])
+
     folder = make_etdhp(exploration_fn=callback).save(tmp_path)
     hub = types.ModuleType("huggingface_hub")
     hub.snapshot_download = lambda **kwargs: folder
@@ -298,3 +300,53 @@ def test_etdhp_reset_discards_pending_transition():
         agent.learn(np.array([0.3]), None, 0)
     assert agent.event_trigger.num_triggers == 0
     assert not agent.model_opt.state
+
+
+@pytest.mark.parametrize("kind", ["etdhp", "imgdhp"])
+def test_online_model_observes_physical_transition_at_auto_reset(kind, monkeypatch):
+    class Environment:
+        reference_signal = np.zeros((1, 2))
+
+        def reset(self):
+            return np.array([0.0]), {}
+
+        def step(self, action):
+            return np.array([-50.0]), 0.0, False, True, {"final_obs": np.array([1.0])}
+
+    agent = make_etdhp() if kind == "etdhp" else make_imgdhp()
+    learn = agent.learn
+    seen = []
+
+    def record(observation, *args, **kwargs):
+        seen.append(observation.copy())
+        return learn(observation, *args, **kwargs)
+
+    monkeypatch.setattr(agent, "learn", record)
+    if kind == "etdhp":
+        agent.train_episode(Environment())
+    else:
+        agent.train(Environment(), num_episodes=1, verbose=False)
+    np.testing.assert_array_equal(seen, [[1.0]])
+
+
+def test_etdhp_invalid_measurement_leaves_pending_step_available():
+    agent = make_etdhp()
+    agent.predict([0.0])
+    for measurement, dt in (([np.nan], 0.1), ([0.1], 0.0)):
+        with pytest.raises(ValueError):
+            agent.learn(measurement, dt=dt)
+    assert agent.learn([0.1], dt=0.1)["triggered"]
+
+
+def test_etdhp_frozen_actor_tracks_measurements_without_consuming_transition():
+    agent = make_etdhp()
+    held = agent.predict(np.array([0.1]))
+    current = np.array([0.8])
+    with torch.no_grad():
+        expected, _ = agent.actor(torch.tensor(current, dtype=torch.float32))
+    np.testing.assert_allclose(agent.evaluate_action(current), expected.numpy())
+    assert not np.allclose(agent.evaluate_action(current), held)
+    np.testing.assert_array_equal(agent.last_action(), held)
+    np.testing.assert_array_equal(agent._transition_state, [0.1])
+    agent.learn(current)
+    assert agent._transition_state is None

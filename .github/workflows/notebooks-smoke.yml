@@ -61,6 +61,10 @@ jobs:
         include:
           - label: env-linear-f16
             notebook: example/environments/example-env-LinearLongitudinalF16.ipynb
+          - label: env-linear-uav
+            notebook: example/environments/example-env-LinearLongitudinalUAV.ipynb
+          - label: env-linear-x15
+            notebook: example/environments/example-env-x15.ipynb
           - label: pid-use
             notebook: example/pid_controllers/pid_use.ipynb
           - label: ihdp-linear
@@ -69,10 +73,10 @@ jobs:
             notebook: example/reinforcement_learning/incremental_adp/example_ihdp_nonlinear_f16.ipynb
           - label: etdhp-nonlinear-f16
             notebook: example/reinforcement_learning/incremental_adp/example_etdhp_nonlinear_f16.ipynb
-          - label: aaindi-nonlinear-f16
-            notebook: example/reinforcement_learning/incremental_adp/example_aaindi_nonlinear_f16.ipynb
-          - label: iadp-nonlinear-f16
-            notebook: example/reinforcement_learning/incremental_adp/example_iadp_nonlinear_f16.ipynb
+          - label: aaindi-sensor-actuator-faults
+            notebook: example/reinforcement_learning/incremental_adp/example_aaindi_sensor_actuator_faults.ipynb
+          - label: iadp-paper
+            notebook: example/reinforcement_learning/incremental_adp/example_iadp_paper.ipynb
           - label: cookbook-01-hello
             notebook: example/cookbook/recipe_01_hello.ipynb
           - label: cookbook-03-signals

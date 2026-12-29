@@ -25,6 +25,7 @@ from tqdm import tqdm
 
 from tensoraerospace.optimization.agent import OptimizableAgent
 
+from .._transitions import transition_observation
 from ..base import (
     BaseRLModel,
     TheEnvironmentDoesNotMatch,
@@ -407,6 +408,64 @@ class MPC(OptimizableAgent):
                     f"got {bound.numel()}"
                 )
 
+        self._prepare_constraints()
+
+    def _prepare_constraints(self) -> None:
+        """Validate interval ordering and precompute feasible travel."""
+        for low, high in ((self._u_min, self._u_max), (self._du_min, self._du_max)):
+            if low is not None and (torch.isnan(low) | torch.isposinf(low)).any():
+                raise ValueError("Invalid MPC lower bound")
+            if high is not None and (torch.isnan(high) | torch.isneginf(high)).any():
+                raise ValueError("Invalid MPC upper bound")
+            if low is not None and high is not None and (low > high).any():
+                raise ValueError("Infeasible MPC bounds")
+
+        # Reserve enough travel for any *mandatory* future increments.
+        # With constant box bounds this is the closed form of the backward
+        # reachable intervals. It also handles one-sided and vector limits.
+        remaining = torch.arange(
+            self.horizon - 1, -1, -1, device=self.device, dtype=self.dtype
+        ).unsqueeze(1)
+        shape = (self.horizon, self.action_dim)
+        self._lower = torch.full(
+            shape, -torch.inf, dtype=self.dtype, device=self.device
+        )
+        self._upper = -self._lower
+        if self._u_min is not None:
+            self._lower.copy_(self._u_min)
+        if self._u_max is not None:
+            self._upper.copy_(self._u_max)
+        if self._du_max is not None:
+            self._lower -= remaining * self._du_max.clamp(max=0)
+        if self._du_min is not None:
+            self._upper -= remaining * self._du_min.clamp(min=0)
+        self._check_intervals(self._lower, self._upper)
+
+    def _check_intervals(self, lower: torch.Tensor, upper: torch.Tensor) -> None:
+        # A forced ramp can fill the box exactly, up to float roundoff.
+        scale = torch.maximum(lower.abs(), upper.abs()).clamp(min=1)
+        if (lower > upper + 8 * torch.finfo(self.dtype).eps * scale).any():
+            raise ValueError("Infeasible MPC bounds over the prediction horizon")
+        lower.copy_(torch.minimum(lower, upper))
+
+    def _reachable_bounds(
+        self, previous: torch.Tensor | None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        lower, upper = self._lower, self._upper
+        if previous is not None and (
+            self._du_min is not None or self._du_max is not None
+        ):
+            steps = torch.arange(
+                1, self.horizon + 1, device=self.device, dtype=self.dtype
+            ).unsqueeze(1)
+            lower = lower.clone()
+            if self._du_min is not None:
+                lower = torch.maximum(lower, previous + steps * self._du_min)
+            if self._du_max is not None:
+                upper = torch.minimum(upper, previous + steps * self._du_max)
+            self._check_intervals(lower, upper)
+        return lower, upper
+
     def reset(self) -> None:
         """Reset warm-start state."""
 
@@ -415,37 +474,51 @@ class MPC(OptimizableAgent):
     def _project_u(
         self, u_raw: torch.Tensor, u_prev: torch.Tensor | None
     ) -> torch.Tensor:
-        """Project action sequence into constraints.
+        """Project the horizon jointly onto the actuator and slew limits."""
+        return self._project_sequence(u_raw, *self._reachable_bounds(u_prev))
 
-        Args:
-            u_raw: (horizon, action_dim)
-            u_prev: (action_dim,) or None
-        """
+    def _project_sequence(
+        self, raw: torch.Tensor, lower: torch.Tensor, upper: torch.Tensor
+    ) -> torch.Tensor:
+        u = torch.clamp(raw, min=lower, max=upper)
+        if self.horizon == 1 or (self._du_min is None and self._du_max is None):
+            return u
+        diff = u.diff(dim=0)
+        if torch.equal(diff, diff.clamp(min=self._du_min, max=self._du_max)):
+            return u
 
-        u = u_raw
+        # Dykstra projection onto the box and two sets of disjoint adjacent
+        # pairs. Each active rate bound moves BOTH commands by half the
+        # excess. Greedy forward clipping alone loses the later target's
+        # influence on earlier controls.
+        box_residual = raw - u
+        pair_residual = torch.zeros_like(diff)
+        tol = 8 * torch.finfo(self.dtype).eps
+        for _ in range(64):
+            previous = pair_residual.clone()
+            for offset in range(min(2, self.horizon - 1)):
+                left = u[offset:-1:2]
+                right = u[offset + 1 :: 2]
+                residual = pair_residual[offset::2]
+                delta = right - left + 2 * residual
+                correction = (
+                    delta - delta.clamp(min=self._du_min, max=self._du_max)
+                ) / 2
+                change = correction - residual
+                left.add_(change)
+                right.sub_(change)
+                residual.copy_(correction)
+            candidate = u + box_residual
+            u = candidate.clamp(min=lower, max=upper)
+            box_residual = candidate - u
+            if torch.allclose(previous, pair_residual, rtol=tol, atol=tol):
+                break
 
-        # Magnitude bounds
-        if self._u_min is not None or self._u_max is not None:
-            u = torch.clamp(u, min=self._u_min, max=self._u_max)
-
-        # Rate bounds (sequentially)
-        if self._du_min is not None or self._du_max is not None:
-            # Without u_prev, only the first command has no rate constraint.
-            # Consecutive predicted commands still share the same actuator.
-            prev = u[0] if u_prev is None else u_prev.reshape(-1)
-            seq: list[torch.Tensor] = [u[0]] if u_prev is None else []
-            start = 1 if u_prev is None else 0
-            for t in range(start, self.horizon):
-                ut = u[t]
-                du = torch.clamp(ut - prev, min=self._du_min, max=self._du_max)
-                ut_proj = prev + du
-                # Re-apply magnitude bounds after rate projection (important)
-                if self._u_min is not None or self._u_max is not None:
-                    ut_proj = torch.clamp(ut_proj, min=self._u_min, max=self._u_max)
-                seq.append(ut_proj)
-                prev = ut_proj
-            u = torch.stack(seq, dim=0)
-
+        # Even if the iteration budget runs out, the reachable boxes ensure
+        # that a feasible continuation exists from each projected command.
+        for t in range(1, self.horizon):
+            delta = u[t] - u[t - 1]
+            u[t] = u[t - 1] + delta.clamp(min=self._du_min, max=self._du_max)
         return u
 
     def _rollout(self, x0: torch.Tensor, u_seq: torch.Tensor) -> torch.Tensor:
@@ -570,7 +643,7 @@ class MPC(OptimizableAgent):
                 xr = torch.cat([x0_t.detach(), xr], dim=0)
             if xr.shape[0] != self.horizon + 1:
                 raise ValueError(
-                    f"x_ref must have length horizon+1={self.horizon+1} "
+                    f"x_ref must have length horizon+1={self.horizon + 1} "
                     "(or horizon), "
                     f"got {xr.shape[0]}"
                 )
@@ -586,7 +659,10 @@ class MPC(OptimizableAgent):
                 dtype=self.dtype,
             )
 
-        u_param = torch.nn.Parameter(u0.clone())
+        with torch.no_grad():
+            bounds = self._reachable_bounds(u_prev_t)
+            initial = self._project_sequence(u0, *bounds)
+        u_param = torch.nn.Parameter(initial.clone())
         opt: torch.optim.Optimizer
         if self.optimizer == "adam":
             opt = torch.optim.Adam([u_param], lr=self.lr)
@@ -601,7 +677,9 @@ class MPC(OptimizableAgent):
         for i in range(self.iters):
             opt.zero_grad(set_to_none=True)
 
-            u_proj = self._project_u(u_param, u_prev_t)
+            # Differentiate at the feasible iterate. Backpropagating through
+            # clamp would trap an out-of-range parameter at a flat gradient.
+            u_proj = u_param
             x_seq = self._rollout(x0_t, u_proj)
 
             cost_t = self._compute_cost(
@@ -633,10 +711,12 @@ class MPC(OptimizableAgent):
                 raise RuntimeError("MPC control gradient must be finite")
             u_param.grad = grad_u
             opt.step()
+            with torch.no_grad():
+                u_param.copy_(self._project_sequence(u_param, *bounds))
 
         # Include the last optimizer update, which the loop has not evaluated.
         with torch.no_grad():
-            final_u = self._project_u(u_param, u_prev_t).detach().clone()
+            final_u = u_param.detach().clone()
             final_cost_t = self._compute_cost(
                 x_seq=self._rollout(x0_t, final_u),
                 u_seq=final_u,
@@ -1438,7 +1518,8 @@ class MPCAgent(BaseRLModel):
                 f"obs_to_state produced state of size {x.size}, "
                 f"expected {self.state_dim}"
             )
-        return x
+        # A simulator may return a view of its own mutable state.
+        return x.copy()
 
     def _action_env_from_internal(self, u: np.ndarray) -> np.ndarray:
         u = np.asarray(u, dtype=np.float32).reshape(-1)
@@ -1818,9 +1899,10 @@ class MPCAgent(BaseRLModel):
                 next_obs, _reward, terminated, truncated, _info = self.env.step(
                     self._action_env_from_internal(u_internal)
                 )
-                next_state = self._state_from_obs(next_obs)
-
                 done_env = bool(terminated or truncated)
+                next_state = self._state_from_obs(
+                    transition_observation(next_obs, done_env, _info)
+                )
                 done_bootstrap = float(bool(terminated))
                 self.memory.push(state, u_internal, 0.0, next_state, done_bootstrap)
 

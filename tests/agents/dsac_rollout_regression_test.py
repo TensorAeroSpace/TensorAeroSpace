@@ -227,3 +227,25 @@ def test_chunked_scalar_training_matches_continuous_network_updates():
             torch.testing.assert_close(
                 continuous[name][key], chunked[name][key], rtol=0, atol=0
             )
+
+
+@pytest.mark.parametrize("vector", [False, True])
+def test_warmup_can_outlast_replay_capacity(vector):
+    agent = DSAC(
+        VectorBuffer() if vector else ScalarBuffer(),
+        hidden_size=8,
+        batch_size=2,
+        memory_capacity=2,
+        learning_starts=4,
+        device="cpu",
+    )
+    agent.update_parameters = MagicMock()
+    try:
+        if vector:
+            agent.train_vector(total_steps=3, warmup_steps=0)
+        else:
+            agent.train(1, max_steps=6, verbose=False)
+        assert agent.total_env_steps == 6
+        assert agent.total_updates == 2
+    finally:
+        agent.close()

@@ -13,7 +13,10 @@ from pathlib import Path
 
 import numpy as np
 
-from . import example_iadp_tuned_f16 as tuned
+if __package__:
+    from . import example_iadp_tuned_f16 as tuned
+else:  # Running the file directly from the examples directory.
+    import example_iadp_tuned_f16 as tuned
 
 PROFILES = ("iadp_integral", "pid", "iadp_integral_frozen")
 LABELS = ("iADP + integral, online", "PID", "iADP + integral, frozen at 20 s")
